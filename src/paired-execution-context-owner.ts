@@ -419,6 +419,35 @@ function handleOwnerFinalizeCompletion(args: {
   }
   task.plan_notes = checklistFinalization.planNotes;
 
+  if (
+    hasNewChanges === false &&
+    (ownerVerdict === 'task_done' || ownerVerdict === 'done')
+  ) {
+    const completed = transitionPairedTaskStatus({
+      taskId,
+      currentStatus: task.status,
+      nextStatus: 'completed',
+      expectedUpdatedAt: task.updated_at,
+      updatedAt: now,
+      patch: {
+        ...progressPatch,
+        plan_notes: task.plan_notes,
+        completion_reason: 'done',
+        owner_failure_count: 0,
+        owner_step_done_streak: 0,
+        finalize_step_done_count: nextFinalizeStepDoneCount,
+        empty_step_done_streak: 0,
+      },
+    });
+    if (completed) {
+      logger.info(
+        { taskId },
+        'Owner finalized the approved scope — task completed',
+      );
+    }
+    return 'stop';
+  }
+
   maybeAutoTriggerReviewerAfterOwnerCompletion({
     task,
     taskId,

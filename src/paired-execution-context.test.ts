@@ -633,7 +633,7 @@ describe('paired execution context owner completion handling', () => {
     expect(db.updatePairedTask).not.toHaveBeenCalled();
   });
 
-  it('requests final review when only the commit object changed after approval', () => {
+  it('lets the owner finish when only the commit object changed after approval', () => {
     const repoDir = createCanonicalRepoWithCommit('reviewed');
     const approvedSourceRef = resolveTreeRef(repoDir);
     execFileSync('git', ['commit', '--allow-empty', '-m', 'metadata only'], {
@@ -659,13 +659,13 @@ describe('paired execution context owner completion handling', () => {
     expect(db.updatePairedTask).toHaveBeenCalledWith(
       'task-1',
       expect.objectContaining({
-        status: 'review_ready',
-        review_phase: 'final',
+        status: 'completed',
+        completion_reason: 'done',
       }),
     );
   });
 
-  it('requests final review with an unchanged nested repository', () => {
+  it('lets the owner finish with an unchanged nested repository', () => {
     const repoDir = createCanonicalRepoWithCommit('reviewed');
     createNestedRepoWithCommit(repoDir);
     const approvedSourceRef = resolveTreeRef(repoDir);
@@ -689,8 +689,8 @@ describe('paired execution context owner completion handling', () => {
     expect(db.updatePairedTask).toHaveBeenCalledWith(
       'task-1',
       expect.objectContaining({
-        status: 'review_ready',
-        review_phase: 'final',
+        status: 'completed',
+        completion_reason: 'done',
       }),
     );
   });

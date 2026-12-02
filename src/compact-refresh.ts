@@ -19,7 +19,7 @@ export interface AppliedCompactRefresh {
 const COMPACT_REFRESH_DIR = path.join(DATA_DIR, 'compact-refresh');
 
 const COMPACT_REFRESH_PROMPT = `[RBClaw compact refresh]
-The previous run compacted this same SDK session. Continue following the current AGENTS.md/CLAUDE.md role rules exactly: required first-line status, paired-room role boundaries, output-only task context, concise Korean responses, and verification before completion. This is not new user scope.
+The previous run compacted this same SDK session. Continue following the current AGENTS.md/CLAUDE.md role rules exactly: required first-line status, paired-room role boundaries, output-only task context, Korean responses with the technical evidence required by your role, and verification before completion. This is not new user scope.
 [/RBClaw compact refresh]`;
 
 function getFlagPath(sessionFolder: string): string {

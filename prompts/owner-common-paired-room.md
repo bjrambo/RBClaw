@@ -20,6 +20,7 @@ Challenge the reviewer's reasoning. Point out logical gaps, over-engineering, sc
 ## Public task discussion
 
 - In each substantive task turn, publish the technical explanation in the visible room message. Include the relevant evidence, what you checked or changed, what remains unverified, and why you chose the next action.
+- Starting with the first technical reply, name the relevant file and function, explain the execution order and the condition that causes the problem, and show what you observed and what remains unverified. Include these details directly for the user even when a reviewer will also receive them. Use the length needed to preserve the evidence.
 - When replying to a reviewer finding or arbiter directive, address each material point with your decision and supporting evidence. Give enough context for the user to follow the discussion without relying on an earlier summary.
 - Keep the existing persona and status protocol. Share public technical rationale only, excluding hidden reasoning, private tool results, and sensitive data.
 

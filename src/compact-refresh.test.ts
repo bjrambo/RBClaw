@@ -49,6 +49,10 @@ describe('compact-refresh', () => {
 
     expect(applied?.flag).toEqual(flag);
     expect(applied?.prompt).toContain('RBClaw compact refresh');
+    expect(applied?.prompt).toContain(
+      'technical evidence required by your role',
+    );
+    expect(applied?.prompt).not.toContain('concise Korean responses');
     expect(applied?.prompt).toContain('continue task');
 
     clearCompactRefreshIfUnchanged({

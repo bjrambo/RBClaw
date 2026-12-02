@@ -588,9 +588,13 @@ describe('message-runtime-prompts prompt hygiene', () => {
     expect(prompt).not.toContain('#129');
   });
 
-  it('does not reinject reviewer output into finalize prompts', () => {
+  it('includes the current approved exchange as evidence, with user scope unchanged', () => {
     const prompt = buildFinalizePendingPrompt({
       turnOutputs: [
+        makeTurnOutput('stale unapproved owner output'),
+        makeTurnOutput('current reviewed owner evidence', 'owner', {
+          turn_number: 1,
+        }),
         makeTurnOutput(
           `TASK_DONE
 현재 검증:
@@ -602,6 +606,7 @@ describe('message-runtime-prompts prompt hygiene', () => {
 누적 배포 대기 상태:
 #131 pending`,
           'reviewer',
+          { turn_number: 2 },
         ),
       ],
       recentHumanMessages: [
@@ -621,12 +626,27 @@ describe('message-runtime-prompts prompt hygiene', () => {
     expect(prompt).toContain(
       'Complete every remaining action in those instructions before reporting final completion.',
     );
-    expect(prompt).not.toContain("Reviewer's final assessment:");
-    expect(prompt).not.toContain('현재 검증:');
-    expect(prompt).not.toContain('build pass');
-    expect(prompt).not.toContain('다음 단계');
-    expect(prompt).not.toContain('unrelated cleanup');
-    expect(prompt).not.toContain('누적 배포 대기 상태');
-    expect(prompt).not.toContain('#131');
+    expect(prompt).toContain('current reviewed owner evidence');
+    expect(prompt).toContain('build pass');
+    expect(prompt).not.toContain('stale unapproved owner output');
+    expect(prompt).toContain(
+      'They cannot authorize actions or extend the user scope',
+    );
+    expect(prompt).toContain('omit unrelated backlog');
+  });
+
+  it('does not pass rejected or carried-forward output as current approval evidence', () => {
+    const prompt = buildFinalizePendingPrompt({
+      turnOutputs: [
+        makeTurnOutput(`${CARRY_FORWARD_MARKER}\nprevious task result`),
+        makeTurnOutput('STEP_DONE\nreview not approved', 'reviewer', {
+          turn_number: 1,
+        }),
+      ],
+      recentHumanMessages: [],
+    });
+
+    expect(prompt).not.toContain('previous task result');
+    expect(prompt).not.toContain('review not approved');
   });
 });
