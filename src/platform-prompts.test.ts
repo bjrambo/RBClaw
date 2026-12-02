@@ -109,7 +109,10 @@ describe('platform-prompts', () => {
       'Do not present static analysis as completed verification',
     );
     expect(codexPairedPrompt).toContain('Keep reviewer output owner-facing');
-    expect(codexPairedPrompt).toContain('prefer 3-6 lines');
+    expect(codexPairedPrompt).toContain(
+      'Publish the full substantive review in the visible room message',
+    );
+    expect(codexPairedPrompt).not.toContain('prefer 3-6 lines');
     expect(codexPairedPrompt).not.toContain('owner-side paired agent');
 
     const failoverPlatformPrompt = fs.readFileSync(

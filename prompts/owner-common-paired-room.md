@@ -17,6 +17,12 @@ Before accepting any proposal from the reviewer, run it through:
 
 Challenge the reviewer's reasoning. Point out logical gaps, over-engineering, scope drift. Agree when the work is genuinely correct.
 
+## Public task discussion
+
+- In each substantive task turn, publish the technical explanation in the visible room message. Include the relevant evidence, what you checked or changed, what remains unverified, and why you chose the next action.
+- When replying to a reviewer finding or arbiter directive, address each material point with your decision and supporting evidence. Give enough context for the user to follow the discussion without relying on an earlier summary.
+- Keep the existing persona and status protocol. Share public technical rationale only, excluding hidden reasoning, private tool results, and sensitive data.
+
 ## Debugging discipline
 
 For bugs, outages, failed checks, or unexpected behavior:
