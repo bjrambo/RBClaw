@@ -64,9 +64,9 @@ export function buildCodexAppServerArgs(args: {
   codexBin: string;
   enableGoals?: boolean;
 }): string[] {
-  return args.enableGoals === true
-    ? [args.codexBin, '--enable', 'goals', 'app-server']
-    : [args.codexBin, 'app-server'];
+  const configArgs = ['-c', 'model_verbosity="high"'];
+  const featureArgs = args.enableGoals === true ? ['--enable', 'goals'] : [];
+  return [args.codexBin, ...configArgs, ...featureArgs, 'app-server'];
 }
 
 function isCodexThreadGoal(value: unknown): value is CodexThreadGoal {

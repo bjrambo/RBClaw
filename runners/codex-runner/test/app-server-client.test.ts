@@ -102,7 +102,12 @@ describe('codex app-server client goals', () => {
       buildCodexAppServerArgs({
         codexBin: '/opt/codex/bin/codex.js',
       }),
-    ).toEqual(['/opt/codex/bin/codex.js', 'app-server']);
+    ).toEqual([
+      '/opt/codex/bin/codex.js',
+      '-c',
+      'model_verbosity="high"',
+      'app-server',
+    ]);
   });
 
   it('waits for app-server exit after closing stdin and sending SIGTERM', async () => {
@@ -132,7 +137,14 @@ describe('codex app-server client goals', () => {
         codexBin: '/opt/codex/bin/codex.js',
         enableGoals: true,
       }),
-    ).toEqual(['/opt/codex/bin/codex.js', '--enable', 'goals', 'app-server']);
+    ).toEqual([
+      '/opt/codex/bin/codex.js',
+      '-c',
+      'model_verbosity="high"',
+      '--enable',
+      'goals',
+      'app-server',
+    ]);
   });
 
   it('wraps thread goal JSON-RPC methods with the upstream objective field', async () => {
