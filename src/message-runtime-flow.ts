@@ -20,6 +20,10 @@ import {
 } from './message-runtime-rules.js';
 import type { ExecuteTurnFn } from './message-runtime-types.js';
 import { getTaskContextMessages } from './message-runtime-task-context.js';
+import {
+  buildChecklistContinuationPrompt,
+  hasChecklistContinuation,
+} from './checklist-continuation.js';
 import { buildPairedTurnIdentity } from './paired-turn-identity.js';
 import { resolveStoredVisibleVerdict } from './paired-verdict.js';
 import {
@@ -35,11 +39,6 @@ import type {
   PairedTurnReservationIntentKind,
   RegisteredGroup,
 } from './types.js';
-import {
-  buildChecklistContinuationPrompt,
-  hasChecklistContinuation,
-} from './checklist-continuation.js';
-import { resolveOwnerRequiredAction } from './paired-owner-action.js';
 
 export type PendingPairedTurn = {
   prompt: string;
@@ -167,7 +166,6 @@ export function buildPendingPairedTurn(args: {
         ),
         lastHumanMessage,
         taskCreatedAt: task.created_at,
-        reviewPhase: task.review_phase,
       }),
       channel: resolveChannel(taskStatus),
       cursor,
@@ -201,13 +199,7 @@ export function buildPendingPairedTurn(args: {
 
   if (effectiveNextTurnAction.kind === 'finalize-owner-turn') {
     return {
-      prompt: buildFinalizePendingPrompt({
-        turnOutputs,
-        recentHumanMessages: taskContextMessages.filter(
-          (message) => !message.is_bot_message,
-        ),
-        taskCreatedAt: task.created_at,
-      }),
+      prompt: buildFinalizePendingPrompt({ turnOutputs }),
       channel: resolveChannel(taskStatus),
       cursor,
       taskId: task.id,
@@ -228,7 +220,6 @@ export function buildPendingPairedTurn(args: {
       ),
       lastHumanMessage,
       taskCreatedAt: task.created_at,
-      requiredAction: resolveOwnerRequiredAction(turnOutputs),
     });
     return {
       prompt: checklistPrompt
@@ -346,12 +337,14 @@ export function resolveBotOnlyPairedFollowUpAction(args: {
     pendingCursorSource?.seq ?? pendingCursorSource?.timestamp ?? null;
   const allowActiveOwnerFollowUp =
     task.status === 'active' &&
-    (hasTrustedExternalSystemMessage(pendingMessages) ||
-      hasChecklistContinuation(task.plan_notes));
+    hasTrustedExternalSystemMessage(pendingMessages);
+  const checklistContinuation =
+    task.status === 'active' && hasChecklistContinuation(task.plan_notes);
   const { nextTurnAction, dispatch } = resolvePairedFollowUpDecision({
     task,
     source: 'bot-only-follow-up',
     allowActiveOwnerFollowUp,
+    checklistContinuation,
   });
 
   if (dispatch.kind === 'none') {
@@ -383,7 +376,9 @@ export function resolveBotOnlyPairedFollowUpAction(args: {
       cursorKey: resolveCursorKey(chatJid, task.status),
       intentKind: nextTurnAction.kind,
       nextRole: resolveRoleForFollowUpIntent(nextTurnAction.kind),
-      ...(allowActiveOwnerFollowUp ? { allowActiveOwnerFollowUp: true } : {}),
+      ...(allowActiveOwnerFollowUp || checklistContinuation
+        ? { allowActiveOwnerFollowUp: true }
+        : {}),
     };
   }
 
@@ -501,11 +496,6 @@ export async function executeBotOnlyPairedFollowUpAction(args: {
       group,
       prompt: buildFinalizePendingPrompt({
         turnOutputs: getPairedTurnOutputs(action.task.id),
-        recentHumanMessages: getTaskContextMessages(
-          chatJid,
-          action.task,
-        ).filter((message) => !message.is_bot_message),
-        taskCreatedAt: action.task.created_at,
       }),
       chatJid,
       runId,

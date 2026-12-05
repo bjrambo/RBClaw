@@ -1,27 +1,6 @@
 import { updatePairedTaskIfUnchanged } from './db.js';
 import { logger } from './logger.js';
-import type {
-  PairedBlockerClass,
-  PairedReviewPhase,
-  PairedSupervisorState,
-  PairedTaskStatus,
-} from './types.js';
-
-interface PairedSupervisorPatch {
-  episode_number?: number;
-  total_round_trip_count?: number;
-  arbitration_count?: number;
-  stagnation_count?: number;
-  progress_fingerprint?: string | null;
-  last_blocker_class?: PairedBlockerClass | null;
-  resume_at?: string | null;
-  supervisor_state?: PairedSupervisorState;
-  supervisor_state_changed_at?: string | null;
-  last_arbiter_directive_fingerprint?: string | null;
-  last_arbiter_directive_json?: string | null;
-  retry_count?: number;
-  external_wait_ref?: string | null;
-}
+import type { PairedTaskStatus } from './types.js';
 
 export const ALLOWED_PAIRED_STATUS_TRANSITIONS: Record<
   PairedTaskStatus,
@@ -41,12 +20,7 @@ export const ALLOWED_PAIRED_STATUS_TRANSITIONS: Record<
     'arbiter_requested',
     'completed',
   ]),
-  merge_ready: new Set([
-    'active',
-    'review_ready',
-    'arbiter_requested',
-    'completed',
-  ]),
+  merge_ready: new Set(['active', 'arbiter_requested', 'completed']),
   completed: new Set(),
   arbiter_requested: new Set(['in_arbitration', 'completed']),
   in_arbitration: new Set([
@@ -81,7 +55,7 @@ export function transitionPairedTaskStatus(args: {
   nextStatus: PairedTaskStatus;
   expectedUpdatedAt: string;
   updatedAt: string;
-  patch?: PairedSupervisorPatch & {
+  patch?: {
     title?: string | null;
     source_ref?: string | null;
     plan_notes?: string | null;
@@ -90,7 +64,6 @@ export function transitionPairedTaskStatus(args: {
     owner_failure_count?: number;
     owner_step_done_streak?: number;
     finalize_step_done_count?: number;
-    review_phase?: PairedReviewPhase;
     task_done_then_user_reopen_count?: number;
     empty_step_done_streak?: number;
     arbiter_verdict?: string | null;
@@ -108,14 +81,6 @@ export function transitionPairedTaskStatus(args: {
     args.expectedUpdatedAt,
     {
       ...args.patch,
-      ...(args.nextStatus === 'completed'
-        ? {
-            supervisor_state: 'terminal' as const,
-            supervisor_state_changed_at: args.updatedAt,
-            resume_at: null,
-            external_wait_ref: null,
-          }
-        : {}),
       status: args.nextStatus,
       updated_at: args.updatedAt,
     },
@@ -138,7 +103,7 @@ export function applyPairedTaskPatch(args: {
   taskId: string;
   expectedUpdatedAt: string;
   updatedAt: string;
-  patch: PairedSupervisorPatch & {
+  patch: {
     title?: string | null;
     source_ref?: string | null;
     plan_notes?: string | null;
@@ -147,7 +112,6 @@ export function applyPairedTaskPatch(args: {
     owner_failure_count?: number;
     owner_step_done_streak?: number;
     finalize_step_done_count?: number;
-    review_phase?: PairedReviewPhase;
     task_done_then_user_reopen_count?: number;
     empty_step_done_streak?: number;
     status?: PairedTaskStatus;

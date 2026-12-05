@@ -2,14 +2,12 @@ import {
   markWorkItemDelivered,
   markWorkItemDeliveryRetry,
   markWorkItemDeliveryUncertain,
-  getPairedTaskById,
   type WorkItem,
 } from './db.js';
 import { logger } from './logger.js';
 import { resolveActiveRole } from './message-runtime-rules.js';
 import { getErrorMessage } from './utils.js';
 import type { Channel, PairedTask, PairedRoomRole } from './types.js';
-import { transitionPairedSupervisorState } from './paired-supervisor-state.js';
 
 type RuntimeDeliveryLog = Pick<typeof logger, 'info' | 'warn' | 'error'>;
 
@@ -187,21 +185,6 @@ export async function deliverOpenWorkItem(args: {
       args.channel.supportsIdempotentDelivery?.() !== true
     ) {
       markWorkItemDeliveryUncertain(args.item.id, errorMessage);
-      const pairedTask = args.item.paired_task_id
-        ? getPairedTaskById(args.item.paired_task_id)
-        : null;
-      if (
-        pairedTask &&
-        pairedTask.status !== 'completed' &&
-        pairedTask.supervisor_state !== 'waiting_user'
-      ) {
-        transitionPairedSupervisorState({
-          task: pairedTask,
-          nextState: 'waiting_user',
-          reason: 'delivery-result-uncertain',
-          patch: { last_blocker_class: 'external' },
-        });
-      }
       args.log.error(
         buildDeliveryLogContext(args.channel, args.item, {
           deliveryMode: 'send',

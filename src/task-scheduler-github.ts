@@ -2,6 +2,7 @@ import { getErrorMessage } from './utils.js';
 
 import {
   deleteTask,
+  getLatestOpenPairedTaskForChat,
   getPairedTaskById,
   getTaskById,
   logTaskRun,
@@ -12,8 +13,6 @@ import {
 } from './db.js';
 import { resolveGroupIpcPath } from './group-folder.js';
 import { logger } from './logger.js';
-import { schedulePairedFollowUpOnce } from './paired-follow-up-scheduler.js';
-import { transitionPairedSupervisorState } from './paired-supervisor-state.js';
 import { createTaskStatusTracker } from './task-status-tracker.js';
 import { extractWatchCiTarget } from './task-watch-status.js';
 import {
@@ -35,33 +34,27 @@ function enqueueOwnerAfterTerminalCiWatcher(args: {
   if (args.task.room_role !== 'owner') {
     return;
   }
-
-  let pairedTask = args.task.paired_task_id
-    ? getPairedTaskById(args.task.paired_task_id)
-    : undefined;
   if (args.task.paired_task_id) {
+    // A watcher created for one paired task must not start whatever request
+    // is open in the room when CI finishes.
+    const pairedTask = getPairedTaskById(args.task.paired_task_id);
+    const currentTask = getLatestOpenPairedTaskForChat(args.task.chat_jid);
     if (
       !pairedTask ||
       pairedTask.status === 'completed' ||
-      pairedTask.supervisor_state !== 'waiting_external' ||
-      pairedTask.external_wait_ref !== args.task.external_wait_ref
+      currentTask?.id !== pairedTask.id
     ) {
+      logger.info(
+        {
+          taskId: args.task.id,
+          pairedTaskId: args.task.paired_task_id,
+          pairedTaskStatus: pairedTask?.status ?? null,
+          currentPairedTaskId: currentTask?.id ?? null,
+        },
+        'Skipped owner wake-up for a CI watcher whose paired task is no longer current',
+      );
       return;
     }
-    const resumed = transitionPairedSupervisorState({
-      task: pairedTask,
-      nextState: 'runnable',
-      reason: 'ci-watcher-terminal',
-      patch: {
-        external_wait_ref: null,
-        last_blocker_class: null,
-        resume_at: null,
-      },
-    });
-    if (!resumed) {
-      return;
-    }
-    pairedTask = getPairedTaskById(pairedTask.id);
   }
 
   const timestamp = new Date().toISOString();
@@ -81,22 +74,10 @@ function enqueueOwnerAfterTerminalCiWatcher(args: {
     is_bot_message: false,
     message_source_kind: 'trusted_external_bot',
   });
-  const enqueue = () =>
-    args.deps.queue.enqueueMessageCheck(
-      args.task.chat_jid,
-      resolveGroupIpcPath(args.task.group_folder),
-    );
-  if (pairedTask) {
-    schedulePairedFollowUpOnce({
-      chatJid: args.task.chat_jid,
-      runId: `ci-terminal-${args.task.id}`,
-      task: pairedTask,
-      intentKind: 'owner-follow-up',
-      enqueue,
-    });
-  } else {
-    enqueue();
-  }
+  args.deps.queue.enqueueMessageCheck(
+    args.task.chat_jid,
+    resolveGroupIpcPath(args.task.group_folder),
+  );
   logger.info(
     {
       taskId: args.task.id,

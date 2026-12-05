@@ -25,16 +25,9 @@ type PairedTurnOutputContext = ReturnType<typeof getPairedTurnOutputs>[number];
 
 type PairedFollowUpTaskContext = Pick<
   PairedTask,
-  | 'id'
-  | 'status'
-  | 'round_trip_count'
-  | 'updated_at'
-  | 'owner_failure_count'
-  | 'supervisor_state'
-  | 'resume_at'
+  'id' | 'status' | 'round_trip_count' | 'updated_at' | 'owner_failure_count'
 > & {
   arbiter_verdict?: PairedTask['arbiter_verdict'];
-  plan_notes?: PairedTask['plan_notes'];
 };
 
 function resolveTaskArbiterVisibleVerdict(
@@ -153,6 +146,8 @@ export function resolvePairedFollowUpDecision(args: {
   fallbackLastTurnOutputRole?: PairedRoomRole | null;
   fallbackLastTurnOutputVerdict?: VisibleVerdict | null;
   allowActiveOwnerFollowUp?: boolean;
+  /** Opt-in checklist plan with a next step that should run automatically. */
+  checklistContinuation?: boolean;
 }): PairedFollowUpDecision {
   const taskArbiterVerdict = resolveTaskArbiterVisibleVerdict(
     args.task ?? null,
@@ -174,7 +169,11 @@ export function resolvePairedFollowUpDecision(args: {
     taskStatus: args.task?.status ?? null,
   });
   const activeOwnerFollowUp =
-    args.allowActiveOwnerFollowUp === true && args.task?.status === 'active';
+    (args.allowActiveOwnerFollowUp === true &&
+      args.task?.status === 'active' &&
+      lastTurnOutputRole == null &&
+      lastTurnOutputVerdict == null) ||
+    (args.checklistContinuation === true && args.task?.status === 'active');
   const nextTurnAction =
     silentOwnerRetry || activeOwnerFollowUp
       ? ({ kind: 'owner-follow-up' } as const)
@@ -292,7 +291,7 @@ export function dispatchPairedFollowUpForEvent(args: {
   sawOutput?: boolean;
   fallbackLastTurnOutputRole?: PairedRoomRole | null;
   fallbackLastTurnOutputVerdict?: VisibleVerdict | null;
-  allowActiveOwnerFollowUp?: boolean;
+  checklistContinuation?: boolean;
   enqueue: () => void;
   enqueueMessageCheck?: () => void;
 }): PairedFollowUpDispatchResult {
@@ -304,7 +303,7 @@ export function dispatchPairedFollowUpForEvent(args: {
     sawOutput: args.sawOutput,
     fallbackLastTurnOutputRole: args.fallbackLastTurnOutputRole,
     fallbackLastTurnOutputVerdict: args.fallbackLastTurnOutputVerdict,
-    allowActiveOwnerFollowUp: args.allowActiveOwnerFollowUp,
+    checklistContinuation: args.checklistContinuation,
   });
 
   if (
@@ -337,7 +336,7 @@ export function dispatchPairedFollowUpForEvent(args: {
           executionStatus: args.executionStatus,
           sawOutput: args.sawOutput,
           taskStatus: args.task?.status ?? null,
-        }) || args.allowActiveOwnerFollowUp === true,
+        }) || args.checklistContinuation === true,
     });
 
     return {
@@ -364,7 +363,7 @@ export function enqueuePairedFollowUpAfterEvent(args: {
   sawOutput?: boolean;
   fallbackLastTurnOutputRole?: PairedRoomRole | null;
   fallbackLastTurnOutputVerdict?: VisibleVerdict | null;
-  allowActiveOwnerFollowUp?: boolean;
+  checklistContinuation?: boolean;
   enqueueMessageCheck: () => void;
 }): PairedFollowUpDispatchResult {
   return dispatchPairedFollowUpForEvent({
@@ -377,7 +376,7 @@ export function enqueuePairedFollowUpAfterEvent(args: {
     sawOutput: args.sawOutput,
     fallbackLastTurnOutputRole: args.fallbackLastTurnOutputRole,
     fallbackLastTurnOutputVerdict: args.fallbackLastTurnOutputVerdict,
-    allowActiveOwnerFollowUp: args.allowActiveOwnerFollowUp,
+    checklistContinuation: args.checklistContinuation,
     enqueue: args.enqueueMessageCheck,
     enqueueMessageCheck: args.enqueueMessageCheck,
   });

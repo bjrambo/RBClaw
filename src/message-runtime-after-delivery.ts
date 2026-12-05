@@ -1,7 +1,8 @@
 import {
   getLatestOpenPairedTaskForChat,
-  hasActiveCiWatcherForChat,
+  hasActiveCiWatcherForGoal,
 } from './db.js';
+import { hasChecklistContinuation } from './checklist-continuation.js';
 import { logger } from './logger.js';
 import { enqueuePairedFollowUpAfterEvent } from './message-runtime-follow-up.js';
 import type { PairedRoomRole } from './types.js';
@@ -21,7 +22,7 @@ export async function handleMessageRuntimeAfterDeliverySuccess(args: {
   if (
     args.deliveryRole === 'owner' &&
     pendingTaskAfterDelivery?.status === 'review_ready' &&
-    hasActiveCiWatcherForChat(args.chatJid)
+    hasActiveCiWatcherForGoal(args.chatJid, pendingTaskAfterDelivery.id)
   ) {
     logger.info(
       {
@@ -43,6 +44,10 @@ export async function handleMessageRuntimeAfterDeliverySuccess(args: {
     source: 'delivery-success',
     completedRole: args.deliveryRole,
     fallbackLastTurnOutputRole: args.deliveryRole,
+    checklistContinuation:
+      args.deliveryRole === 'owner' &&
+      pendingTaskAfterDelivery?.status === 'active' &&
+      hasChecklistContinuation(pendingTaskAfterDelivery.plan_notes),
     enqueueMessageCheck: () => args.enqueueMessageCheck(args.chatJid),
   });
   if (followUpResult.kind === 'paired-follow-up') {

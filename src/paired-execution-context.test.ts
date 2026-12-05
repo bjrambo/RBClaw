@@ -47,12 +47,13 @@ import {
   resolveOwnerTaskForHumanMessage,
 } from './paired-execution-context.js';
 import { resolveCanonicalSourceRef } from './paired-source-ref.js';
-import type { PairedTask, RegisteredGroup, RoomRoleContext } from './types.js';
 import {
   createChecklistPlan,
+  hasChecklistContinuation,
   parseChecklistPlanNotes,
   serializeChecklistPlan,
 } from './checklist-continuation.js';
+import type { PairedTask, RegisteredGroup, RoomRoleContext } from './types.js';
 
 const group: RegisteredGroup = {
   name: 'Paired Room',
@@ -74,14 +75,6 @@ const ownerContext: RoomRoleContext = {
 const reviewerContext: RoomRoleContext = {
   serviceId: config.REVIEWER_SERVICE_ID_FOR_TYPE,
   role: 'reviewer',
-  ownerServiceId: config.CODEX_MAIN_SERVICE_ID,
-  reviewerServiceId: config.REVIEWER_SERVICE_ID_FOR_TYPE,
-  failoverOwner: false,
-};
-
-const arbiterContext: RoomRoleContext = {
-  serviceId: config.ARBITER_SERVICE_ID ?? config.REVIEWER_SERVICE_ID_FOR_TYPE,
-  role: 'arbiter',
   ownerServiceId: config.CODEX_MAIN_SERVICE_ID,
   reviewerServiceId: config.REVIEWER_SERVICE_ID_FOR_TYPE,
   failoverOwner: false,
@@ -164,7 +157,6 @@ function buildPairedTask(overrides: Partial<PairedTask> = {}): PairedTask {
     owner_failure_count: 0,
     owner_step_done_streak: 0,
     finalize_step_done_count: 0,
-    review_phase: 'implementation',
     task_done_then_user_reopen_count: 0,
     empty_step_done_streak: 0,
     status: 'active',
@@ -310,45 +302,6 @@ describe('paired execution context owner task preparation', () => {
     );
   });
 
-  it.each(['waiting_user', 'parked'] as const)(
-    'resumes the same canonical Goal from %s while preserving total counters',
-    (supervisorState) => {
-      const existing = buildPairedTask({
-        id: `task-${supervisorState}`,
-        status: 'active',
-        supervisor_state: supervisorState,
-        episode_number: 3,
-        round_trip_count: 4,
-        total_round_trip_count: 18,
-        arbitration_count: 2,
-        stagnation_count: 2,
-        last_blocker_class: 'stagnation',
-      });
-      vi.mocked(db.getPairedTaskById).mockReturnValue(undefined);
-
-      const result = resolveOwnerTaskForHumanMessage({
-        group,
-        chatJid: 'dc:test',
-        roomRoleContext: ownerContext,
-        existingTask: existing,
-      });
-
-      expect(result.task?.id).toBe(existing.id);
-      expect(db.createPairedTask).not.toHaveBeenCalled();
-      expect(db.updatePairedTask).toHaveBeenCalledWith(
-        existing.id,
-        expect.objectContaining({
-          supervisor_state: 'runnable',
-          episode_number: 4,
-          round_trip_count: 0,
-          stagnation_count: 0,
-          total_round_trip_count: 18,
-          arbitration_count: 2,
-        }),
-      );
-    },
-  );
-
   it('resets active STEP_DONE loop counters when a new human message continues an active task', () => {
     vi.mocked(db.getLatestOpenPairedTaskForChat).mockReturnValue(
       buildPairedTask({
@@ -375,6 +328,30 @@ describe('paired execution context owner task preparation', () => {
         owner_step_done_streak: 0,
         empty_step_done_streak: 0,
       }),
+    );
+  });
+
+  it('re-anchors source_ref to the direct work directory at the start of an active owner follow-up turn', () => {
+    const repoDir = createCanonicalRepoWithCommit('owner follow-up');
+    vi.mocked(db.getLatestOpenPairedTaskForChat).mockReturnValue(
+      buildPairedTask({
+        status: 'active',
+        work_dir: repoDir,
+        source_ref: 'stale-source-ref',
+      }),
+    );
+
+    preparePairedExecutionContext({
+      group,
+      chatJid: 'dc:test',
+      runId: 'run-owner-follow-up-source-ref',
+      roomRoleContext: ownerContext,
+      hasHumanMessage: false,
+    });
+
+    expect(db.updatePairedTask).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ source_ref: resolveTreeRef(repoDir) }),
     );
   });
 
@@ -497,34 +474,6 @@ describe('paired execution context reviewer preparation', () => {
   });
 });
 
-describe('paired execution context arbiter preparation', () => {
-  registerPairedContextHooks();
-
-  it('increments arbitration count when an arbiter execution is claimed', () => {
-    const task = buildPairedTask({
-      status: 'arbiter_requested',
-      arbitration_count: 1,
-    });
-    vi.mocked(db.getLatestOpenPairedTaskForChat).mockReturnValue(task);
-    vi.mocked(db.getPairedTaskById).mockReturnValue(task);
-
-    preparePairedExecutionContext({
-      group,
-      chatJid: 'dc:test',
-      runId: 'run-arbiter-claim',
-      roomRoleContext: arbiterContext,
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      task.id,
-      expect.objectContaining({
-        status: 'in_arbitration',
-        arbitration_count: 2,
-      }),
-    );
-  });
-});
-
 describe('paired execution context unsafe host reviewer runtime', () => {
   registerPairedContextHooks();
 
@@ -633,7 +582,7 @@ describe('paired execution context owner completion handling', () => {
     expect(db.updatePairedTask).not.toHaveBeenCalled();
   });
 
-  it('lets the owner finish when only the commit object changed after approval', () => {
+  it('completes owner finalize when only the commit object changed after approval', () => {
     const repoDir = createCanonicalRepoWithCommit('reviewed');
     const approvedSourceRef = resolveTreeRef(repoDir);
     execFileSync('git', ['commit', '--allow-empty', '-m', 'metadata only'], {
@@ -658,14 +607,11 @@ describe('paired execution context owner completion handling', () => {
 
     expect(db.updatePairedTask).toHaveBeenCalledWith(
       'task-1',
-      expect.objectContaining({
-        status: 'completed',
-        completion_reason: 'done',
-      }),
+      expect.objectContaining({ status: 'completed' }),
     );
   });
 
-  it('lets the owner finish with an unchanged nested repository', () => {
+  it('completes owner finalize with an unchanged nested repository', () => {
     const repoDir = createCanonicalRepoWithCommit('reviewed');
     createNestedRepoWithCommit(repoDir);
     const approvedSourceRef = resolveTreeRef(repoDir);
@@ -688,14 +634,11 @@ describe('paired execution context owner completion handling', () => {
 
     expect(db.updatePairedTask).toHaveBeenCalledWith(
       'task-1',
-      expect.objectContaining({
-        status: 'completed',
-        completion_reason: 'done',
-      }),
+      expect.objectContaining({ status: 'completed' }),
     );
   });
 
-  it('advances a checklist episode without resetting Goal totals', () => {
+  it('advances an opt-in checklist plan to its next step after an approved finalize', () => {
     const repoDir = createCanonicalRepoWithCommit('reviewed checklist step');
     const approvedSourceRef = resolveTreeRef(repoDir);
     vi.mocked(db.getPairedTaskById).mockReturnValue(
@@ -706,10 +649,7 @@ describe('paired execution context owner completion handling', () => {
         plan_notes: serializeChecklistPlan(
           createChecklistPlan(['first', 'second']),
         ),
-        episode_number: 2,
         round_trip_count: 3,
-        total_round_trip_count: 8,
-        arbitration_count: 1,
       }),
     );
 
@@ -722,19 +662,43 @@ describe('paired execution context owner completion handling', () => {
 
     expect(db.updatePairedTask).toHaveBeenCalledWith(
       'task-1',
-      expect.objectContaining({
-        status: 'active',
-        episode_number: 3,
-        round_trip_count: 0,
-        total_round_trip_count: 8,
-        arbitration_count: 1,
-        supervisor_state: 'runnable',
-      }),
+      expect.objectContaining({ status: 'active', round_trip_count: 0 }),
     );
     const update = vi
       .mocked(db.updatePairedTask)
       .mock.calls.at(-1)?.[1] as Partial<PairedTask>;
-    expect(parseChecklistPlanNotes(update.plan_notes)?.currentIndex).toBe(1);
+    const plan = parseChecklistPlanNotes(update.plan_notes);
+    expect(plan?.currentIndex).toBe(1);
+    expect(hasChecklistContinuation(update.plan_notes)).toBe(true);
+  });
+
+  it('completes the task when the last checklist step is approved', () => {
+    const repoDir = createCanonicalRepoWithCommit('reviewed last step');
+    const approvedSourceRef = resolveTreeRef(repoDir);
+    const plan = createChecklistPlan(['only step']);
+    vi.mocked(db.getPairedTaskById).mockReturnValue(
+      buildPairedTask({
+        status: 'merge_ready',
+        work_dir: repoDir,
+        source_ref: approvedSourceRef,
+        plan_notes: serializeChecklistPlan(plan),
+      }),
+    );
+
+    completePairedExecutionContext({
+      taskId: 'task-1',
+      role: 'owner',
+      status: 'succeeded',
+      summary: 'TASK_DONE',
+    });
+
+    expect(db.updatePairedTask).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({
+        status: 'completed',
+        completion_reason: 'done',
+      }),
+    );
   });
 
   it('requests review when the owner reports STEP_DONE in active mode', () => {
@@ -758,157 +722,6 @@ describe('paired execution context owner completion handling', () => {
         round_trip_count: 2,
         owner_step_done_streak: 1,
         empty_step_done_streak: 0,
-      }),
-    );
-  });
-
-  it('keeps a missing required file edit in the owner loop', () => {
-    const repoDir = createCanonicalRepoWithCommit('owner evidence baseline');
-    const sourceRef = resolveTreeRef(repoDir);
-    vi.mocked(db.getPairedTaskById).mockReturnValue(
-      buildPairedTask({
-        status: 'active',
-        work_dir: repoDir,
-        source_ref: sourceRef,
-      }),
-    );
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'owner',
-      status: 'succeeded',
-      summary: 'TASK_DONE\n상태: 검증만 완료',
-      ownerRequiredAction: 'file-edit',
-      ownerTurnSourceRef: sourceRef,
-      ownerEvidenceRejectionReason:
-        'Required file-edit action completed without a worktree change.',
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({
-        owner_failure_count: 1,
-        empty_step_done_streak: 1,
-      }),
-    );
-    expect(db.updatePairedTask).not.toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({ status: 'review_ready' }),
-    );
-  });
-
-  it('requests arbiter after repeated owner evidence failures', () => {
-    vi.spyOn(config, 'isArbiterEnabled').mockReturnValue(true);
-    const repoDir = createCanonicalRepoWithCommit('owner evidence repeat');
-    const sourceRef = resolveTreeRef(repoDir);
-    vi.mocked(db.getPairedTaskById).mockReturnValue(
-      buildPairedTask({
-        status: 'active',
-        work_dir: repoDir,
-        source_ref: sourceRef,
-        owner_failure_count: 1,
-      }),
-    );
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'owner',
-      status: 'succeeded',
-      summary: 'TASK_DONE\n상태: 다시 검증만 완료',
-      ownerRequiredAction: 'file-edit',
-      ownerTurnSourceRef: sourceRef,
-      ownerEvidenceRejectionReason:
-        'Required file-edit action completed without a worktree change.',
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({
-        status: 'arbiter_requested',
-        owner_failure_count: 2,
-        arbiter_requested_at: expect.any(String),
-      }),
-    );
-  });
-
-  it('requests review after the required file edit changes the worktree', () => {
-    const repoDir = createCanonicalRepoWithCommit('owner evidence changed');
-    const sourceRef = resolveTreeRef(repoDir);
-    const task = buildPairedTask({
-      status: 'active',
-      work_dir: repoDir,
-      source_ref: sourceRef,
-    });
-    fs.writeFileSync(path.join(repoDir, 'README.md'), 'implemented\n');
-    vi.mocked(db.getPairedTaskById)
-      .mockReturnValueOnce(task)
-      .mockReturnValueOnce({ ...task, status: 'review_ready' })
-      .mockReturnValue({ ...task, status: 'review_ready' });
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'owner',
-      status: 'succeeded',
-      summary: 'TASK_DONE\n상태: 구현 완료',
-      ownerRequiredAction: 'file-edit',
-      ownerTurnSourceRef: sourceRef,
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({ status: 'review_ready' }),
-    );
-  });
-});
-
-describe('paired execution context final reviewer handling', () => {
-  registerPairedContextHooks();
-
-  it('completes the task when the final reviewer approves', () => {
-    vi.mocked(db.getPairedTaskById).mockReturnValue(
-      buildPairedTask({
-        status: 'in_review',
-        review_phase: 'final',
-      }),
-    );
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'reviewer',
-      status: 'succeeded',
-      summary: 'TASK_DONE\n최종 운영 검증 승인',
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({
-        status: 'completed',
-        completion_reason: 'done',
-        review_phase: 'final',
-      }),
-    );
-  });
-
-  it('returns final-review findings to implementation phase', () => {
-    vi.mocked(db.getPairedTaskById).mockReturnValue(
-      buildPairedTask({
-        status: 'in_review',
-        review_phase: 'final',
-      }),
-    );
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'reviewer',
-      status: 'succeeded',
-      summary: 'STEP_DONE\nOWNER_ACTION: file-edit\n배포 검증 결함 수정 필요',
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({
-        status: 'active',
-        review_phase: 'implementation',
       }),
     );
   });
@@ -1270,31 +1083,6 @@ describe('paired execution context failed execution handling', () => {
         source_ref: approvedSourceRef,
         owner_step_done_streak: 0,
         empty_step_done_streak: 0,
-      }),
-    );
-  });
-
-  it('completes final review when TASK_DONE arrives through failed fallback', () => {
-    vi.mocked(db.getPairedTaskById).mockReturnValue(
-      buildPairedTask({
-        status: 'in_review',
-        review_phase: 'final',
-      }),
-    );
-
-    completePairedExecutionContext({
-      taskId: 'task-1',
-      role: 'reviewer',
-      status: 'failed',
-      summary: 'TASK_DONE\n최종 검증 승인',
-    });
-
-    expect(db.updatePairedTask).toHaveBeenCalledWith(
-      'task-1',
-      expect.objectContaining({
-        status: 'completed',
-        completion_reason: 'done',
-        review_phase: 'final',
       }),
     );
   });

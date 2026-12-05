@@ -328,7 +328,7 @@ describe('createMessageRuntime deferred and stale reviewer follow-ups', () => {
     } as any;
 
     vi.mocked(serviceRouting.hasReviewerLease).mockReturnValue(true);
-    vi.mocked(db.hasActiveCiWatcherForChat).mockReturnValue(true);
+    vi.mocked(db.hasActiveCiWatcherForGoal).mockReturnValue(true);
     vi.mocked(db.getLatestOpenPairedTaskForChat).mockImplementation(
       () => pairedTask,
     );

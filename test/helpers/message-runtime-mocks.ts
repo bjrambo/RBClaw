@@ -147,6 +147,7 @@ export const createDbMock = () => {
       getOpenWorkItem(chatJid),
     ),
     hasActiveCiWatcherForChat: vi.fn(() => false),
+    hasActiveCiWatcherForGoal: vi.fn(() => false),
     getLatestOpenPairedTaskForChat: vi.fn(() => undefined),
     getLatestPreviousPairedTaskForChat: vi.fn(() => undefined),
     getPairedTaskById: vi.fn(() => undefined),

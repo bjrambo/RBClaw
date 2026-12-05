@@ -48,12 +48,6 @@ import {
 } from './paired-task-status.js';
 import { resolveCanonicalSourceRef } from './paired-source-ref.js';
 import {
-  resolveOwnerRequiredAction,
-  type OwnerRequiredAction,
-} from './paired-owner-action.js';
-import { parkRetryablePairedFailure } from './paired-retry-policy.js';
-import { resolvePairedSupervisorState } from './paired-supervisor-state.js';
-import {
   buildPairedTurnIdentity,
   type PairedTurnIdentity,
 } from './paired-turn-identity.js';
@@ -132,7 +126,6 @@ function createActiveTaskForRoom(args: {
     owner_failure_count: 0,
     owner_step_done_streak: 0,
     finalize_step_done_count: 0,
-    review_phase: 'implementation',
     task_done_then_user_reopen_count: 0,
     empty_step_done_streak: 0,
     status: 'active',
@@ -296,51 +289,6 @@ export function resolveOwnerTaskForHumanMessage(args: {
   }
 
   if (existing.status !== 'merge_ready' || !canonicalWorkDir) {
-    const supervisorState = resolvePairedSupervisorState(existing);
-    if (
-      canonicalWorkDir &&
-      (supervisorState === 'waiting_user' || supervisorState === 'parked')
-    ) {
-      const now = new Date(
-        Math.max(Date.now(), Date.parse(existing.updated_at) + 1),
-      ).toISOString();
-      applyPairedTaskPatch({
-        taskId: existing.id,
-        expectedUpdatedAt: existing.updated_at,
-        updatedAt: now,
-        patch: {
-          supervisor_state: 'runnable',
-          supervisor_state_changed_at: now,
-          episode_number: (existing.episode_number ?? 1) + 1,
-          round_trip_count: 0,
-          total_round_trip_count:
-            existing.total_round_trip_count ?? existing.round_trip_count,
-          arbitration_count: existing.arbitration_count ?? 0,
-          stagnation_count: 0,
-          last_blocker_class: null,
-          resume_at: null,
-          external_wait_ref: null,
-        },
-      });
-      return {
-        task: getPairedTaskById(existing.id) ?? {
-          ...existing,
-          supervisor_state: 'runnable',
-          supervisor_state_changed_at: now,
-          episode_number: (existing.episode_number ?? 1) + 1,
-          round_trip_count: 0,
-          total_round_trip_count:
-            existing.total_round_trip_count ?? existing.round_trip_count,
-          arbitration_count: existing.arbitration_count ?? 0,
-          stagnation_count: 0,
-          last_blocker_class: null,
-          resume_at: null,
-          external_wait_ref: null,
-          updated_at: now,
-        },
-        supersededTask: null,
-      };
-    }
     return {
       task: existing,
       supersededTask: null,
@@ -436,9 +384,6 @@ export interface PreparedPairedExecutionContext {
   envOverrides: Record<string, string>;
   gateTurnKind?: string | null;
   requiresVisibleVerdict?: boolean;
-  ownerRequiredAction?: OwnerRequiredAction;
-  ownerTurnSourceRef?: string | null;
-  ownerTaskSourceRef?: string | null;
   blockMessage?: string;
 }
 
@@ -532,7 +477,24 @@ function prepareOwnerRoleExecution(args: {
       });
     }
   }
-  return { workDir: resolveDirectWorkDir(latestTask.work_dir) };
+  const workDir = resolveDirectWorkDir(latestTask.work_dir);
+  // Match EJClaw: re-anchor change detection to the owner work tree at the
+  // start of an active owner turn. RBClaw's owner work tree is the channel's
+  // direct work directory.
+  if (latestTask.status === 'active') {
+    const workDirRef = resolveCanonicalSourceRef(workDir);
+    if (workDirRef !== latestTask.source_ref) {
+      applyPairedTaskPatch({
+        taskId: latestTask.id,
+        expectedUpdatedAt: latestTask.updated_at,
+        updatedAt: now,
+        patch: {
+          source_ref: workDirRef,
+        },
+      });
+    }
+  }
+  return { workDir };
 }
 
 function prepareReadonlyRoleExecution(args: {
@@ -540,7 +502,6 @@ function prepareReadonlyRoleExecution(args: {
   now: string;
   pendingStatus: 'review_ready' | 'arbiter_requested';
   activeStatus: 'in_review' | 'in_arbitration';
-  incrementArbitrationCount?: boolean;
 }): { workDir: string; blockMessage?: string } {
   const { latestTask, now } = args;
   const workDir = resolveDirectWorkDir(latestTask.work_dir);
@@ -552,11 +513,6 @@ function prepareReadonlyRoleExecution(args: {
       nextStatus: args.activeStatus,
       expectedUpdatedAt: refreshedTask.updated_at,
       updatedAt: now,
-      patch: args.incrementArbitrationCount
-        ? {
-            arbitration_count: (refreshedTask.arbitration_count ?? 0) + 1,
-          }
-        : undefined,
     });
   }
   return { workDir };
@@ -645,14 +601,6 @@ export function preparePairedExecutionContext(args: {
   }
 
   const latestTask = getPairedTaskById(task.id) ?? task;
-  if (
-    latestTask.supervisor_state === 'waiting_user' &&
-    latestTask.last_blocker_class === 'user_input'
-  ) {
-    throw new Error(
-      'Paired task is stopped and requires a new human instruction',
-    );
-  }
   const claimedTaskUpdatedAt = resolveClaimedTaskUpdatedAt({
     latestTask,
     role: roomRoleContext.role,
@@ -660,9 +608,7 @@ export function preparePairedExecutionContext(args: {
   });
   let workDir = resolveDirectWorkDir(latestTask.work_dir);
   let blockMessage: string | undefined;
-  const now = new Date(
-    Math.max(Date.now(), Date.parse(latestTask.updated_at)),
-  ).toISOString();
+  const now = new Date().toISOString();
 
   if (roomRoleContext.role === 'owner') {
     // New human message keeps the same task only for active review loops.
@@ -692,7 +638,6 @@ export function preparePairedExecutionContext(args: {
       now,
       pendingStatus: 'arbiter_requested',
       activeStatus: 'in_arbitration',
-      incrementArbitrationCount: true,
     });
     workDir = arbiterPreparation.workDir;
     blockMessage = arbiterPreparation.blockMessage;
@@ -704,23 +649,6 @@ export function preparePairedExecutionContext(args: {
     roomRoleContext,
     workDir,
   });
-  const ownerRequiredAction =
-    roomRoleContext.role === 'owner'
-      ? resolveOwnerRequiredAction(
-          getPairedTurnOutputs(task.id).filter(
-            (output) =>
-              (latestTask.episode_number ?? 1) <= 1 ||
-              latestTask.review_requested_at != null ||
-              latestTask.arbiter_verdict != null ||
-              !latestTask.supervisor_state_changed_at ||
-              output.created_at >= latestTask.supervisor_state_changed_at,
-          ),
-        )
-      : undefined;
-  const ownerTurnSourceRef =
-    roomRoleContext.role === 'owner'
-      ? resolveCanonicalSourceRef(workDir)
-      : undefined;
 
   return {
     task: getPairedTaskById(task.id) ?? task,
@@ -729,10 +657,6 @@ export function preparePairedExecutionContext(args: {
     envOverrides,
     requiresVisibleVerdict:
       roomRoleContext.role === 'reviewer' || roomRoleContext.role === 'arbiter',
-    ownerRequiredAction,
-    ownerTurnSourceRef,
-    ownerTaskSourceRef:
-      roomRoleContext.role === 'owner' ? latestTask.source_ref : undefined,
     blockMessage,
   };
 }
@@ -743,12 +667,6 @@ type CompletePairedExecutionContextArgs = {
   status: 'succeeded' | 'failed';
   runId?: string;
   summary?: string | null;
-  ownerRequiredAction?: OwnerRequiredAction;
-  ownerTurnSourceRef?: string | null;
-  ownerTaskSourceRef?: string | null;
-  ownerEvidenceRejectionReason?: string | null;
-  arbiterDirective?: import('./types.js').ArbiterDirective;
-  protocolError?: 'arbiter-verdict-mismatch';
 };
 
 export function completePairedExecutionContext(
@@ -804,17 +722,8 @@ function completePairedExecutionContextBody(
     );
     return;
   }
-  if (
-    task.supervisor_state === 'waiting_user' &&
-    task.last_blocker_class === 'user_input'
-  ) {
-    return;
-  }
 
   if (status !== 'succeeded') {
-    if (parkRetryablePairedFailure({ task, summary: args.summary })) {
-      return;
-    }
     if (role === 'reviewer') {
       handleFailedReviewerExecution({
         task,
@@ -837,14 +746,7 @@ function completePairedExecutionContextBody(
 
   if (role === 'owner') {
     resolveDirectWorkDir(task.work_dir);
-    handleOwnerCompletion({
-      task,
-      taskId,
-      summary: args.summary,
-      requiredAction: args.ownerRequiredAction,
-      turnSourceRef: args.ownerTurnSourceRef,
-      evidenceRejectionReason: args.ownerEvidenceRejectionReason,
-    });
+    handleOwnerCompletion({ task, taskId, summary: args.summary });
     return;
   }
 
@@ -854,13 +756,7 @@ function completePairedExecutionContextBody(
   }
 
   if (role === 'arbiter') {
-    handleArbiterCompletion({
-      task,
-      taskId,
-      summary: args.summary,
-      arbiterDirective: args.arbiterDirective,
-      protocolError: args.protocolError,
-    });
+    handleArbiterCompletion({ task, taskId, summary: args.summary });
   }
 }
 

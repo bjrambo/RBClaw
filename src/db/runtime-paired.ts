@@ -64,7 +64,6 @@ import {
   type PairedTurnRecord,
 } from './paired-turns.js';
 import { requireDatabase } from './runtime-database.js';
-import { pausePairedTaskForChatInDatabase } from './paired-task-interruption.js';
 import {
   type CompleteServiceHandoffCursorInput,
   type CreateServiceHandoffInput,
@@ -80,10 +79,6 @@ import {
 
 export function createPairedTask(task: PairedTask): void {
   createPairedTaskInDatabase(requireDatabase(), task);
-}
-
-export function pausePairedTaskForChat(chatJid: string): boolean {
-  return pausePairedTaskForChatInDatabase(requireDatabase(), chatJid);
 }
 
 export function getPairedTaskById(id: string): PairedTask | undefined {
@@ -354,8 +349,6 @@ export function insertPairedTurnOutput(
     | {
         createdAt?: string;
         attachments?: import('../types.js').OutboundAttachment[];
-        arbiterDirectiveJson?: string | null;
-        arbiterDirectiveFingerprint?: string | null;
       },
 ): void {
   const options =

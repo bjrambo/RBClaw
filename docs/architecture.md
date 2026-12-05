@@ -85,61 +85,41 @@ Discord ──► SQLite (WAL) ──► GroupQueue ──┬──► Owner (ho
 | reviewer | 전역 `REVIEWER_AGENT_TYPE` (기본 Claude Code) | owner 결과 검토, 회귀 검증             |
 | arbiter  | 전역 `ARBITER_AGENT_TYPE` (옵션)              | owner / reviewer 교착 시 판정          |
 
-- 오너는 첫 기술 답변부터 코드 위치, 실행 순서, 문제 조건, 검증 근거와 한계를 공개합니다. 승인 후 마무리 입력에는 같은 과업의 직전 오너 결과와 리뷰어 승인 본문을 근거로 제공합니다. 승인된 소스에 변경이 없음을 확인하고 오너가 완료를 보고하면 자동 최종 리뷰 없이 과업을 닫습니다. 미완료·반려·코드 변경에 대한 기존 재검토 경로는 유지합니다.
-- paired 방에서 열린 과업이 없으면 실제 짝 봇 계정의 메시지는 새 오너 실행이나 실행 중 에이전트 입력으로 재사용하지 않습니다. 사용자 지시·외부 신뢰 이벤트·다른 봇·진행 중인 과업의 핸드오프는 유지합니다.
-- paired 방의 입력 표시는 실제 실행 턴이 자기 역할 채널에서 켜고 정리합니다. 폴러는 오너 타이머를 따로 켜지 않습니다. 두 회귀 방지는 최종 보고 설정과 무관하게 적용하며, 일반(single) 방의 동작은 유지합니다.
+- 오너는 첫 기술 답변부터 코드 위치, 실행 순서, 문제 조건, 검증 근거와 한계를 공개합니다.
+- paired 방의 입력 표시는 실제 실행 턴이 자기 역할 채널에서 켜고 정리합니다. 폴러는 오너 타이머를 따로 켜지 않습니다. 일반(single) 방의 동작은 유지합니다.
 
-## Persistent Goal / Supervisor
+## Paired 턴 흐름 (EJClaw 기본 흐름 호환)
 
-`paired_tasks.id`가 canonical Persistent Goal ID입니다. 기존 `status`는
-Tribunal phase를 유지하고, `supervisor_state`는 실행 가능 여부를 별도로
-관리합니다.
+사용자 명령 → 오너 실행 → 리뷰어 → 오너 실행으로 이어지는 역할 전환은
+RBClaw 초기 커밋 `e25a3ce`의 상태 전이(EJClaw 기본 흐름)를 따릅니다.
+`paired_tasks.status`만 다음 역할을 결정합니다.
 
-```text
-Persistent Goal (paired_tasks.id)
-└─ Checklist Plan (plan_notes versioned JSON)
-   └─ Episode / Checklist Step
-      └─ Tribunal Round
-         ├─ Owner Turn
-         ├─ Reviewer Turn
-         └─ Arbiter Turn
-```
+- `active`: 오너 턴. 오너 완료 시 `review_ready`로 넘기고 리뷰어를 예약합니다. `BLOCKED`/`NEEDS_CONTEXT`와 변경 없는 `STEP_DONE` 반복은 중재자 또는 사용자 에스컬레이션으로 갑니다.
+- `review_ready` / `in_review`: 리뷰어 턴. `TASK_DONE`은 승인 시점 소스 지문을 기록하고 `merge_ready`로, 수정 요청은 `active`로 돌립니다.
+- `merge_ready`: 오너 마무리 턴. 승인 뒤 변경이 없고 `TASK_DONE`이면 과업을 완료하고, 변경·`STEP_DONE`·`DONE_WITH_CONCERNS`는 리뷰어 재검토로 돌립니다.
+- `arbiter_requested` / `in_arbitration`: 중재자 턴. `PROCEED`는 리뷰어, `REVISE`/`RESET`은 오너, `ESCALATE`는 사용자 입력 대기로 돌립니다. 중재자는 대화 기록만 받고 원본과 같은 평문 판정을 냅니다.
+- `/stop`은 실행 중인 프로세스를 중단하고 열린 paired 과업을 `completed / stopped`로 닫습니다. 다음 사용자 지시는 새 과업으로 시작합니다.
 
-- `round_trip_count`: 현재 Episode 왕복 수
-- `total_round_trip_count`: Goal 전체 누적 왕복 수
-- `arbitration_count`: 실제 Arbiter claim 누적 수
-- `progress_fingerprint`: Git/source/output/feedback/blocker의 결정론적 지문
-- `runnable`: 후속 turn 예약 가능
-- `waiting_retry`: `resume_at` 이후 watchdog가 한 번 재개
-- `waiting_external`: 연결된 Goal watcher terminal event만 재개
-- `waiting_user`: 새 사용자 입력으로 같은 Goal 재개
-- `parked`: 자동 실행 중지, 사용자 입력으로 명시적 재개
+RBClaw는 직접 작업 폴더를 쓰므로 원본의 오너 worktree 대신 채널 `workDir`에서
+변경을 감지합니다. 오너가 커밋하지 않은 수정도 변경으로 보도록 Git 추적·미추적
+파일 내용 지문(`workdir-v2:`)을 사용합니다. 원본처럼 active 오너 턴 시작 시
+지문을 다시 기록하고, 리뷰어 승인 시점 지문과 비교해 마무리 재검토 여부를 정합니다.
 
-`/stop`은 현재 실행을 중단하고 같은 Goal을 `active / waiting_user`로
-유지합니다. 작업 목표·계획·파일·대화 세션·기존 리뷰 이력은 보존하고,
-새 사용자 지시가 오면 같은 Goal ID의 새 Episode를 오너 구현 단계부터
-시작합니다. 이전 리뷰 승인·중재 지시를 새 방향의 승인으로 재사용하지
-않습니다. 중단 시 이전 예약·실행 attempt·fallback handoff·미전송 결과와
-실행 lease를 함께 무효화하여 복구나 늦은 결과가 작업을 재개하지 못하게
-합니다. `/clear`는 기존처럼 세션을 초기화하고 열린 과업을 종료합니다.
-새 명령어·상태값·DB 마이그레이션은 추가하지 않습니다. `/stop`은 적용한
-파일 변경이나 외부 작업을 롤백하는 명령이 아닙니다. 일반(single) 방은
-기존 실행 중단과 세션 보존 동작을 유지합니다.
+`플랜 시작:` 체크리스트는 사용자가 명령으로 켜는 RBClaw 추가 기능으로 남아 있습니다.
+계획이 있으면 승인된 단계의 마무리 뒤 과업을 닫지 않고 다음 단계를 오너에게
+이어 주며, 계획이 없으면 위 기본 흐름과 같습니다.
 
-Arbiter의 `PROCEED`, `REVISE`, `RESET`은 새 Episode를 열어 episode counter만
-초기화합니다. total counter는 Goal 종료까지 감소하지 않습니다. Arbiter
-directive는 runner structured output에서 SQLite까지 보존하며 canonical JSON
-fingerprint로 같은 지시 반복을 차단합니다.
+`watch_ci` 감시는 등록 시 `paired_task_id`·`external_wait_ref`·중복 판정 키를 저장합니다.
+완료 이벤트는 한 번만 적용하고, 연결된 과업이 닫혔거나 현재 열린 과업이 아니면
+오너를 깨우지 않습니다. 리뷰어 대기도 현재 과업에 연결된 감시(또는 연결 없는 기존
+감시)만 봅니다.
 
-Agent turn은 activity timeout과 독립적인 hard wall-clock timeout을 가집니다.
-hard timeout은 정상 close 요청 후 grace period를 거쳐 SIGTERM/SIGKILL 정책을
-적용하고, retryable failure는 즉시 재실행하지 않고 backoff 상태로 전환합니다.
+DB의 021/023 마이그레이션 열(`supervisor_state`, `review_phase`, 중재 directive 등)은
+운영 DB 호환을 위해 남아 있지만 paired 흐름은 읽거나 쓰지 않습니다.
 
-GitHub watcher는 `paired_task_id + external_wait_ref`로 Goal과 연결됩니다. 같은
-chat의 다른 Goal은 terminal event로 깨어나지 않습니다. Discord work item은
-전송 전에 stable delivery key를 저장하고 Discord nonce/enforceNonce를
-chunk별로 사용합니다. native idempotency가 없는 Channel의 모호한 결과는
-자동 재전송하지 않고 `waiting_user`로 격리합니다.
+Discord work item은 전송 전에 stable delivery key를 저장하고 Discord
+nonce/enforceNonce를 chunk별로 사용합니다. native idempotency가 없는
+Channel의 모호한 결과는 자동 재전송하지 않고 uncertain으로 표시합니다.
 
 역할별 model / effort는 전역 env(`OWNER_*`, `REVIEWER_*`, `ARBITER_*`)로 정하고, room-level `agentConfig`는 provider별(`claudeModel`, `codexModel`) override만 제공합니다. `glm-code`는 Claude Agent SDK 호환 runner로 취급하되 전용 launcher(`RBCLAW_GLM_CODE_CLI_PATH` 또는 PATH의 `glm-code`)를 사용하므로, 기존 Claude Code reviewer와 분리해 owner/arbiter만 GLM으로 전환할 수 있습니다.
 

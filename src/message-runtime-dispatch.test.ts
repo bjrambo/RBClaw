@@ -5,7 +5,6 @@ vi.mock('./db.js', () => ({
   getLatestOpenPairedTaskForChat: vi.fn(() => null),
   getMessagesSinceSeq: vi.fn(() => []),
   getPairedTurnOutputs: vi.fn(() => []),
-  pausePairedTaskForChat: vi.fn(),
 }));
 
 vi.mock('./service-routing.js', () => ({
@@ -21,9 +20,9 @@ import {
   getLastHumanMessageTimestamp,
   getLatestOpenPairedTaskForChat,
   getMessagesSinceSeq,
-  pausePairedTaskForChat,
 } from './db.js';
 import { processLoopGroupMessages } from './message-runtime-dispatch.js';
+import { transitionPairedTaskStatus } from './paired-task-status.js';
 import { MessageTurnController } from './message-turn-controller.js';
 import { hasReviewerLease } from './service-routing.js';
 import type { Channel, NewMessage, RegisteredGroup } from './types.js';
@@ -83,7 +82,6 @@ function defaultArgs(
     group,
     groupMessages: [message({})],
     channel,
-    pairedChannels: [channel],
     assistantName: '오너',
     failureFinalText: 'FAILED',
     triggerPattern: /^\/clear\b/,
@@ -154,11 +152,11 @@ describe('processLoopGroupMessages', () => {
     expect(args.lastAgentTimestamps).toEqual({ [chatJid]: '20' });
   });
 
-  it('pauses the paired Goal before killing its running episode', async () => {
+  it('kills the running episode and completes the paired task as stopped', async () => {
     hasReviewerLeaseMock.mockReturnValue(true);
     getLatestOpenPairedTaskForChatMock.mockReturnValue({
       id: 'task-1',
-      status: 'owner_running',
+      status: 'active',
       updated_at: '2026-04-29T13:25:00.000Z',
     });
     const args = defaultArgs({
@@ -168,34 +166,20 @@ describe('processLoopGroupMessages', () => {
 
     await processLoopGroupMessages(args);
 
-    expect(pausePairedTaskForChat).toHaveBeenCalledExactlyOnceWith(chatJid);
+    expect(args.killProcess).toHaveBeenCalledOnce();
+    expect(transitionPairedTaskStatus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        taskId: 'task-1',
+        currentStatus: 'active',
+        nextStatus: 'completed',
+        patch: { completion_reason: 'stopped' },
+      }),
+    );
     expect(
-      vi.mocked(pausePairedTaskForChat).mock.invocationCallOrder[0],
-    ).toBeLessThan(vi.mocked(args.killProcess).mock.invocationCallOrder[0]);
-  });
-
-  it('does not pipe old context or enqueue bot messages while a user-stopped Goal waits', async () => {
-    hasReviewerLeaseMock.mockReturnValue(true);
-    getLastHumanMessageTimestampMock.mockReturnValue(timestamp);
-    getLatestOpenPairedTaskForChatMock.mockReturnValue({
-      id: 'paused-goal',
-      status: 'active',
-      supervisor_state: 'waiting_user',
-      last_blocker_class: 'user_input',
-    });
-    const args = defaultArgs({
-      groupMessages: [
-        message({
-          seq: 12,
-          content: 'TASK_DONE',
-          is_bot_message: true,
-        }),
-      ],
-    });
-    await processLoopGroupMessages(args);
-    expect(args.sendQueuedMessage).not.toHaveBeenCalled();
-    expect(args.enqueueMessageCheck).not.toHaveBeenCalled();
-    expect(args.lastAgentTimestamps[chatJid]).toBe('12');
+      vi.mocked(args.killProcess).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      vi.mocked(transitionPairedTaskStatus).mock.invocationCallOrder[0],
+    );
   });
 
   it('does not process a delivered /stop again, including while its acknowledgement is pending', async () => {
@@ -425,7 +409,6 @@ describe('queued typing ownership in paired rooms', () => {
     vi.mocked(getMessagesSinceSeq).mockReturnValue([oldHuman, peer]);
     const args = defaultArgs({
       channel: channels[0],
-      pairedChannels: channels,
       groupMessages: [peer],
     });
     return { channels, timers, refreshes, oldHuman, peer, args };
@@ -450,7 +433,6 @@ describe('queued typing ownership in paired rooms', () => {
             : role === 'owner'
               ? 'active'
               : 'in_review',
-        review_phase: 'final',
         created_at: timestamp,
         updated_at: timestamp,
       });

@@ -15,27 +15,14 @@ import {
   type PreparedPairedExecutionContext,
 } from './paired-execution-context.js';
 import { parseVisibleVerdict } from './paired-verdict.js';
+import { hasChecklistContinuation } from './checklist-continuation.js';
 import { resolvePairedFollowUpQueueAction } from './message-agent-executor-rules.js';
 import { enqueuePairedFollowUpAfterEvent } from './message-runtime-follow-up.js';
 import type { PairedTurnIdentity } from './paired-turn-identity.js';
 import { resolvePairedTurnRunOwnership } from './paired-turn-run-ownership.js';
 import { isHumanMessageCloseReason } from './message-close-reasons.js';
 import { persistPairedTurnOutputAttachments } from './paired-turn-output-attachments.js';
-import {
-  canonicalizeArbiterDirective,
-  fingerprintArbiterDirective,
-} from './paired-arbiter-directive.js';
-import type {
-  ArbiterDirective,
-  OutboundAttachment,
-  PairedRoomRole,
-} from './types.js';
-import { hasChecklistContinuation } from './checklist-continuation.js';
-import {
-  assessOwnerCompletionEvidence,
-  buildRejectedOwnerOutput,
-  type OwnerRequiredAction,
-} from './paired-owner-action.js';
+import type { OutboundAttachment, PairedRoomRole } from './types.js';
 
 type ExecutorLog = Pick<typeof logger, 'info' | 'warn'>;
 
@@ -68,12 +55,6 @@ function completeStoredExecution(
   status: 'succeeded' | 'failed',
   runId: string,
   summary: string | null,
-  ownerRequiredAction?: OwnerRequiredAction,
-  ownerTurnSourceRef?: string | null,
-  ownerTaskSourceRef?: string | null,
-  ownerEvidenceRejectionReason?: string | null,
-  arbiterDirective?: ArbiterDirective,
-  protocolError?: 'arbiter-verdict-mismatch',
 ): void {
   completePairedExecutionContext({
     taskId,
@@ -81,12 +62,6 @@ function completeStoredExecution(
     status,
     runId,
     summary,
-    ...(ownerRequiredAction !== undefined ? { ownerRequiredAction } : {}),
-    ...(ownerTurnSourceRef != null ? { ownerTurnSourceRef } : {}),
-    ...(ownerTaskSourceRef != null ? { ownerTaskSourceRef } : {}),
-    ...(ownerEvidenceRejectionReason ? { ownerEvidenceRejectionReason } : {}),
-    ...(arbiterDirective ? { arbiterDirective } : {}),
-    ...(protocolError ? { protocolError } : {}),
   });
 }
 
@@ -119,8 +94,6 @@ export interface PairedExecutionLifecycle {
   recordFinalOutputBeforeDelivery(
     outputText: string,
     attachments?: OutboundAttachment[],
-    arbiterDirective?: ArbiterDirective,
-    protocolError?: 'arbiter-verdict-mismatch',
   ): boolean;
   completeImmediately(args: { status: 'succeeded' | 'failed' }): void;
   markDelegated(): void;
@@ -157,9 +130,6 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
   private pairedExecutionSummary: string | null = null;
   private pairedFinalOutput: string | null = null;
   private pairedFinalAttachments: OutboundAttachment[] = [];
-  private pairedFinalArbiterDirective: ArbiterDirective | undefined;
-  private pairedFinalProtocolError: 'arbiter-verdict-mismatch' | undefined;
-  private ownerEvidenceRejectionReason: string | null = null;
   private pairedSummaryLocked = false;
   private pairedExecutionCompleted = false;
   private pairedExecutionDelegated = false;
@@ -203,48 +173,12 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
   recordFinalOutputBeforeDelivery(
     outputText: string,
     attachments: OutboundAttachment[] = [],
-    arbiterDirective?: ArbiterDirective,
-    protocolError?: 'arbiter-verdict-mismatch',
   ): boolean {
     if (this.wasInterruptedByHumanMessage()) return false;
     if (!this.currentRunOwnsActiveAttempt('streamed-final-output')) {
       return false;
     }
-    if (this.ownerEvidenceRejectionReason) {
-      return false;
-    }
-    const ownerEvidence = this.assessOwnerFinalOutput(outputText);
-    if (!ownerEvidence.accepted && ownerEvidence.reason) {
-      this.ownerEvidenceRejectionReason = ownerEvidence.reason;
-      this.pairedFinalOutput = buildRejectedOwnerOutput({
-        outputText,
-        reason: ownerEvidence.reason,
-        retryAction: ownerEvidence.retryAction ?? 'explain',
-      });
-      this.pairedExecutionSummary = outputText;
-      this.pairedSummaryLocked = true;
-      this.pairedSawOutput = true;
-      this.persistPairedTurnOutputIfNeeded();
-      this.args.log.warn(
-        {
-          pairedTaskId: this.args.pairedExecutionContext?.task.id ?? null,
-          requiredAction:
-            this.args.pairedExecutionContext?.ownerRequiredAction ??
-            'unspecified',
-          hasChangesThisTurn: ownerEvidence.hasChangesThisTurn,
-          hasTaskChanges: ownerEvidence.hasTaskChanges,
-          reason: ownerEvidence.reason,
-        },
-        'Rejected contradictory or unsupported owner final before delivery',
-      );
-      return false;
-    }
-    this.lockVisibleVerdict(
-      outputText,
-      attachments,
-      arbiterDirective,
-      protocolError,
-    );
+    this.lockVisibleVerdict(outputText, attachments);
     this.completeSuccessfulOwnerTurnBeforeDeliveryIfNeeded();
     this.persistPairedTurnOutputIfNeeded();
     return true;
@@ -255,7 +189,6 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
     if (!pairedExecutionContext || this.pairedExecutionCompleted) {
       return;
     }
-    if (!this.currentRunOwnsActiveAttempt('immediate-completion')) return;
 
     this.pairedExecutionStatus = status;
     if (status === 'succeeded') {
@@ -263,17 +196,13 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
     }
 
     this.clearLeaseHeartbeat();
-    completeStoredExecution(
-      pairedExecutionContext.task.id,
-      completedRole,
+    completePairedExecutionContext({
+      taskId: pairedExecutionContext.task.id,
+      role: completedRole,
       status,
       runId,
-      this.pairedExecutionSummary,
-      pairedExecutionContext.ownerRequiredAction,
-      pairedExecutionContext.ownerTurnSourceRef,
-      pairedExecutionContext.ownerTaskSourceRef,
-      this.ownerEvidenceRejectionReason,
-    );
+      summary: this.pairedExecutionSummary,
+    });
     this.pairedExecutionCompleted = true;
   }
 
@@ -437,31 +366,13 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
             attachments: this.pairedFinalAttachments,
           })
         : [];
-    const directiveOptions = this.pairedFinalArbiterDirective
-      ? {
-          arbiterDirectiveJson: canonicalizeArbiterDirective(
-            this.pairedFinalArbiterDirective,
-          ),
-          arbiterDirectiveFingerprint: fingerprintArbiterDirective(
-            this.pairedFinalArbiterDirective,
-          ),
-        }
-      : {};
     if (attachments.length > 0) {
       insertPairedTurnOutput(
         pairedExecutionContext.task.id,
         turnNumber,
         completedRole,
         this.pairedFinalOutput,
-        { attachments, ...directiveOptions },
-      );
-    } else if (Object.keys(directiveOptions).length > 0) {
-      insertPairedTurnOutput(
-        pairedExecutionContext.task.id,
-        turnNumber,
-        completedRole,
-        this.pairedFinalOutput,
-        directiveOptions,
+        { attachments },
       );
     } else {
       insertPairedTurnOutput(
@@ -490,27 +401,19 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
     this.pairedSawOutput = true;
     this.persistPairedTurnOutputIfNeeded();
     this.clearLeaseHeartbeat();
-    completeStoredExecution(
-      pairedExecutionContext.task.id,
-      completedRole,
-      'succeeded',
+    completePairedExecutionContext({
+      taskId: pairedExecutionContext.task.id,
+      role: completedRole,
+      status: 'succeeded',
       runId,
-      this.pairedExecutionSummary,
-      pairedExecutionContext.ownerRequiredAction,
-      pairedExecutionContext.ownerTurnSourceRef,
-      pairedExecutionContext.ownerTaskSourceRef,
-      this.ownerEvidenceRejectionReason,
-      this.pairedFinalArbiterDirective,
-      this.pairedFinalProtocolError,
-    );
+      summary: this.pairedExecutionSummary,
+    });
     this.pairedExecutionCompleted = true;
   }
 
   private lockVisibleVerdict(
     outputText: string,
     attachments: OutboundAttachment[] = [],
-    arbiterDirective?: ArbiterDirective,
-    protocolError?: 'arbiter-verdict-mismatch',
   ): void {
     if (outputText.length === 0) {
       return;
@@ -518,35 +421,12 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
     if (!this.pairedFinalOutput || this.pairedFinalOutput.length === 0) {
       this.pairedFinalOutput = outputText;
       this.pairedFinalAttachments = attachments;
-      this.pairedFinalArbiterDirective = arbiterDirective;
-      this.pairedFinalProtocolError = protocolError;
     }
     if (!this.pairedSummaryLocked) {
       this.pairedExecutionSummary = outputText;
       this.pairedSummaryLocked = true;
     }
     this.pairedSawOutput = true;
-  }
-
-  private assessOwnerFinalOutput(outputText: string) {
-    const { completedRole, pairedExecutionContext } = this.args;
-    if (completedRole !== 'owner' || !pairedExecutionContext) {
-      return {
-        accepted: true,
-        hasChangesThisTurn: null,
-        hasTaskChanges: null,
-        retryAction: null,
-        reason: null,
-      } as const;
-    }
-    return assessOwnerCompletionEvidence({
-      workDir: pairedExecutionContext.workDir,
-      turnSourceRef: pairedExecutionContext.ownerTurnSourceRef,
-      taskSourceRef: pairedExecutionContext.ownerTaskSourceRef,
-      requiredAction:
-        pairedExecutionContext.ownerRequiredAction ?? 'unspecified',
-      outputText,
-    });
   }
 
   private adoptDirectTerminalDeliveryIfNeeded(): string | null {
@@ -679,12 +559,6 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
       state.effectiveStatus,
       runId,
       this.pairedExecutionSummary,
-      pairedExecutionContext.ownerRequiredAction,
-      pairedExecutionContext.ownerTurnSourceRef,
-      pairedExecutionContext.ownerTaskSourceRef,
-      this.ownerEvidenceRejectionReason,
-      this.pairedFinalArbiterDirective,
-      this.pairedFinalProtocolError,
     );
     this.pairedExecutionCompleted = true;
   }
@@ -713,52 +587,12 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
       return;
     }
     const finishedTask = getPairedTaskById(pairedExecutionContext.task.id);
-    await this.notifyReviewerAuthenticationFailureIfNeeded(state, finishedTask);
     await notifyPairedCompletionIfNeeded({
       task: finishedTask,
       chatJid,
       onOutput,
     });
     this.queueFollowUpIfNeeded(state, finishedTask);
-  }
-
-  private async notifyReviewerAuthenticationFailureIfNeeded(
-    state: FinalizeState,
-    finishedTask: PairedTaskRecord | null | undefined,
-  ): Promise<void> {
-    const { chatJid, completedRole, onOutput, log } = this.args;
-    if (
-      completedRole !== 'reviewer' ||
-      state.effectiveStatus !== 'failed' ||
-      state.sawOutputForFollowUp ||
-      finishedTask?.status !== 'review_ready' ||
-      finishedTask.supervisor_state !== 'waiting_user' ||
-      finishedTask.last_blocker_class !== 'authentication'
-    ) {
-      return;
-    }
-
-    const sender = getLastHumanMessageSender(chatJid);
-    const mention = sender ? `<@${sender}> ` : '';
-    const message = [
-      'BLOCKED',
-      '',
-      `${mention}리뷰어 인증이 만료되어 검토를 완료하지 못했습니다. Claude 계정을 다시 인증한 뒤 리뷰를 재개해야 합니다. 태스크는 완료 처리하지 않고 보류했습니다.`,
-    ].join('\n');
-    await onOutput?.({
-      status: 'success',
-      result: message,
-      output: { visibility: 'public', text: message },
-      phase: 'final',
-    });
-    log.warn(
-      {
-        pairedTaskId: finishedTask.id,
-        role: completedRole,
-        blockerClass: finishedTask.last_blocker_class,
-      },
-      'Emitted sanitized reviewer authentication failure notice',
-    );
   }
 
   private queueFollowUpIfNeeded(
@@ -821,7 +655,7 @@ class PairedExecutionLifecycleController implements PairedExecutionLifecycle {
         state.sawOutputForFollowUp && this.pairedExecutionSummary
           ? parseVisibleVerdict(this.pairedExecutionSummary)
           : null,
-      allowActiveOwnerFollowUp:
+      checklistContinuation:
         completedRole === 'owner' &&
         hasChecklistContinuation(finishedTask.plan_notes),
       enqueueMessageCheck,

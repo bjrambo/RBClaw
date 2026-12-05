@@ -1,14 +1,8 @@
 import {
   ARBITER_DEADLOCK_THRESHOLD,
-  PAIRED_MAX_ARBITRATIONS,
-  PAIRED_MAX_EPISODE_ROUND_TRIPS,
-  PAIRED_STAGNATION_THRESHOLD,
+  PAIRED_MAX_ROUND_TRIPS,
 } from './config.js';
-import {
-  getPairedTaskById,
-  getPairedTurnOutputs,
-  hasActiveCiWatcherForGoal,
-} from './db.js';
+import { getPairedTaskById, hasActiveCiWatcherForGoal } from './db.js';
 import { resolveDirectWorkDir } from './direct-work-dir.js';
 import { isTerminalCodexAccountFailure } from './agent-error-detection.js';
 import { logger } from './logger.js';
@@ -18,86 +12,19 @@ import {
   transitionPairedTaskStatus,
 } from './paired-task-status.js';
 import { resolveOwnerCompletionSignal } from './paired-completion-signals.js';
-import {
-  hasCodeChangesSinceRef,
-  resolveCanonicalSourceRef,
-} from './paired-source-ref.js';
+import { hasCodeChangesSinceRef } from './paired-source-ref.js';
 import { parseVisibleVerdict } from './paired-verdict.js';
-import { buildPairedProgressFingerprint } from './paired-progress-fingerprint.js';
 import {
   advanceChecklistPlan,
   parseChecklistPlanNotes,
   serializeChecklistPlan,
 } from './checklist-continuation.js';
-import type { OwnerRequiredAction } from './paired-owner-action.js';
-import type { PairedReviewPhase, PairedTask } from './types.js';
+import type { PairedTask } from './types.js';
 
 type OwnerFinalizeOutcome = 'stop' | 're_review';
 const OWNER_FAILURE_ESCALATION_THRESHOLD = 2;
 const OWNER_CODEX_UNAVAILABLE_USER_ESCALATION_THRESHOLD = 4;
 const EMPTY_STEP_DONE_THRESHOLD = 2;
-
-interface OwnerProgressPatch {
-  progress_fingerprint: string;
-  stagnation_count: number;
-  last_blocker_class: 'stagnation' | null;
-}
-
-function ownerFinalizeArbiterMessages(
-  verdict: ReturnType<typeof parseVisibleVerdict>,
-) {
-  if (verdict === 'blocked' || verdict === 'needs_context') {
-    return {
-      request: 'Owner blocked during finalize — requesting arbiter',
-      escalate: 'Owner blocked during finalize — escalating to user',
-    };
-  }
-  if (verdict === 'done_with_concerns') {
-    return {
-      request: 'Owner finalize loop detected — requesting arbiter',
-      escalate: 'Owner finalize loop detected — escalating to user',
-    };
-  }
-  return {
-    request: 'Owner finalize DONE loop detected — requesting arbiter',
-    escalate: 'Owner finalize DONE loop detected — escalating to user',
-  };
-}
-
-function resolveOwnerProgressPatch(args: {
-  task: PairedTask;
-  summary?: string | null;
-}): OwnerProgressPatch {
-  const reviewerOutput = [...getPairedTurnOutputs(args.task.id)]
-    .reverse()
-    .find((output) => output.role === 'reviewer');
-  const currentSourceRef = resolveCanonicalSourceRef(
-    resolveDirectWorkDir(args.task.work_dir),
-  );
-  const fingerprint = buildPairedProgressFingerprint({
-    taskId: args.task.id,
-    workDir: resolveDirectWorkDir(args.task.work_dir),
-    currentSourceRef,
-    approvedSourceRef: args.task.source_ref,
-    ownerVerdict: parseVisibleVerdict(args.summary),
-    ownerOutput: args.summary ?? null,
-    reviewerVerdict: reviewerOutput?.verdict ?? null,
-    reviewerFeedback: reviewerOutput?.output_text ?? null,
-    blockerClass: args.task.last_blocker_class ?? null,
-    externalWaitRef: args.task.external_wait_ref ?? null,
-    verificationEvidence: null,
-  });
-  const stagnationCount =
-    fingerprint === args.task.progress_fingerprint
-      ? (args.task.stagnation_count ?? 0) + 1
-      : 0;
-  return {
-    progress_fingerprint: fingerprint,
-    stagnation_count: stagnationCount,
-    last_blocker_class:
-      stagnationCount >= PAIRED_STAGNATION_THRESHOLD ? 'stagnation' : null,
-  };
-}
 
 export function handleFailedOwnerExecution(args: {
   task: PairedTask;
@@ -273,7 +200,6 @@ function handleOwnerFinalizeCompletion(args: {
 }): OwnerFinalizeOutcome {
   const { task, taskId, summary, now } = args;
   const ownerVerdict = parseVisibleVerdict(summary);
-  const progressPatch = resolveOwnerProgressPatch({ task, summary });
   const hasNewChanges = hasCodeChangesSinceRef(
     resolveDirectWorkDir(task.work_dir),
     task.source_ref,
@@ -295,14 +221,25 @@ function handleOwnerFinalizeCompletion(args: {
   });
 
   if (signal.kind === 'request_arbiter') {
-    const messages = ownerFinalizeArbiterMessages(ownerVerdict);
+    const arbiterLogMessage =
+      ownerVerdict === 'blocked' || ownerVerdict === 'needs_context'
+        ? 'Owner blocked during finalize — requesting arbiter'
+        : ownerVerdict === 'done_with_concerns'
+          ? 'Owner finalize loop detected — requesting arbiter'
+          : 'Owner finalize DONE loop detected — requesting arbiter';
+    const escalateLogMessage =
+      ownerVerdict === 'blocked' || ownerVerdict === 'needs_context'
+        ? 'Owner blocked during finalize — escalating to user'
+        : ownerVerdict === 'done_with_concerns'
+          ? 'Owner finalize loop detected — escalating to user'
+          : 'Owner finalize DONE loop detected — escalating to user';
     requestArbiterOrEscalate({
       taskId,
       currentStatus: task.status,
       expectedUpdatedAt: task.updated_at,
       now,
-      arbiterLogMessage: messages.request,
-      escalateLogMessage: messages.escalate,
+      arbiterLogMessage,
+      escalateLogMessage,
       logContext: {
         taskId,
         ownerVerdict,
@@ -311,7 +248,6 @@ function handleOwnerFinalizeCompletion(args: {
         summary: summary?.slice(0, 100),
       },
       patch: {
-        ...progressPatch,
         owner_failure_count: 0,
         owner_step_done_streak: 0,
         finalize_step_done_count: nextFinalizeStepDoneCount,
@@ -344,7 +280,6 @@ function handleOwnerFinalizeCompletion(args: {
         summary: summary?.slice(0, 100),
       },
       patch: {
-        ...progressPatch,
         owner_failure_count: 0,
         owner_step_done_streak: 0,
         finalize_step_done_count: nextFinalizeStepDoneCount,
@@ -363,7 +298,6 @@ function handleOwnerFinalizeCompletion(args: {
         expectedUpdatedAt: task.updated_at,
         updatedAt: now,
         patch: {
-          ...progressPatch,
           owner_failure_count: 0,
           owner_step_done_streak: 0,
           finalize_step_done_count: nextFinalizeStepDoneCount,
@@ -389,12 +323,10 @@ function handleOwnerFinalizeCompletion(args: {
       task,
       taskId,
       now,
-      reviewPhase: 'implementation',
       logMessage:
         ownerVerdict === 'step_done'
           ? 'Auto-triggered reviewer after owner finalize STEP_DONE'
           : 'Auto-triggered reviewer after owner finalize required re-review',
-      summary,
       patch:
         ownerVerdict === 'step_done'
           ? {
@@ -406,59 +338,28 @@ function handleOwnerFinalizeCompletion(args: {
     return 'stop';
   }
 
-  const checklistFinalization = finalizeChecklistEpisode({
+  const checklistFinalization = finalizeChecklistStep({
     task,
     taskId,
     summary,
     now,
-    progressPatch,
     nextFinalizeStepDoneCount,
   });
   if (checklistFinalization.handled) {
     return 'stop';
   }
-  task.plan_notes = checklistFinalization.planNotes;
 
-  if (
-    hasNewChanges === false &&
-    (ownerVerdict === 'task_done' || ownerVerdict === 'done')
-  ) {
-    const completed = transitionPairedTaskStatus({
-      taskId,
-      currentStatus: task.status,
-      nextStatus: 'completed',
-      expectedUpdatedAt: task.updated_at,
-      updatedAt: now,
-      patch: {
-        ...progressPatch,
-        plan_notes: task.plan_notes,
-        completion_reason: 'done',
-        owner_failure_count: 0,
-        owner_step_done_streak: 0,
-        finalize_step_done_count: nextFinalizeStepDoneCount,
-        empty_step_done_streak: 0,
-      },
-    });
-    if (completed) {
-      logger.info(
-        { taskId },
-        'Owner finalized the approved scope — task completed',
-      );
-    }
-    return 'stop';
-  }
-
-  maybeAutoTriggerReviewerAfterOwnerCompletion({
-    task,
+  transitionPairedTaskStatus({
     taskId,
-    now,
-    reviewPhase: 'final',
-    enforceProgressLimits: false,
-    logMessage: 'Auto-triggered final reviewer after owner finalize completion',
-    summary,
+    currentStatus: task.status,
+    nextStatus: 'completed',
+    expectedUpdatedAt: task.updated_at,
+    updatedAt: now,
     patch: {
-      ...progressPatch,
-      plan_notes: task.plan_notes,
+      ...(checklistFinalization.planNotes !== undefined
+        ? { plan_notes: checklistFinalization.planNotes }
+        : {}),
+      completion_reason: 'done',
       owner_failure_count: 0,
       owner_step_done_streak: 0,
       finalize_step_done_count: nextFinalizeStepDoneCount,
@@ -467,33 +368,44 @@ function handleOwnerFinalizeCompletion(args: {
   });
   logger.info(
     { taskId, hasNewChanges, summary: summary?.slice(0, 100) },
-    'Owner finalized after reviewer approval — final reviewer requested',
+    'Owner finalized after reviewer approval — task completed',
   );
   return 'stop';
 }
 
-function finalizeChecklistEpisode(args: {
+/**
+ * Opt-in RBClaw checklist plans (`플랜 시작:`) continue with the next step after
+ * an approved step instead of completing the task. Without a plan this is a
+ * no-op, so the default paired flow is unchanged.
+ */
+function finalizeChecklistStep(args: {
   task: PairedTask;
   taskId: string;
   summary?: string | null;
   now: string;
-  progressPatch: OwnerProgressPatch;
   nextFinalizeStepDoneCount: number;
-}): { handled: boolean; planNotes: string | null } {
+}): { handled: boolean; planNotes?: string } {
   const plan = parseChecklistPlanNotes(args.task.plan_notes);
   if (!plan) {
-    return { handled: false, planNotes: args.task.plan_notes };
+    return { handled: false };
   }
   const outcome = advanceChecklistPlan({
     plan,
     summary: args.summary ?? 'Step completed.',
   });
-  const planNotes = serializeChecklistPlan(outcome.plan);
   if (outcome.kind === 'completed') {
-    return { handled: false, planNotes };
+    return {
+      handled: false,
+      planNotes: serializeChecklistPlan(outcome.plan),
+    };
   }
 
-  const supervisorState = outcome.kind === 'continue' ? 'runnable' : 'parked';
+  // A parked plan keeps its next step but stops automatic continuation until a
+  // human instruction resumes the task.
+  const nextPlan =
+    outcome.kind === 'parked'
+      ? { ...outcome.plan, autoContinueOnDone: false }
+      : outcome.plan;
   transitionPairedTaskStatus({
     taskId: args.taskId,
     currentStatus: args.task.status,
@@ -501,16 +413,8 @@ function finalizeChecklistEpisode(args: {
     expectedUpdatedAt: args.task.updated_at,
     updatedAt: args.now,
     patch: {
-      ...args.progressPatch,
-      plan_notes: planNotes,
-      episode_number: (args.task.episode_number ?? 1) + 1,
+      plan_notes: serializeChecklistPlan(nextPlan),
       round_trip_count: 0,
-      total_round_trip_count:
-        args.task.total_round_trip_count ?? args.task.round_trip_count,
-      arbitration_count: args.task.arbitration_count ?? 0,
-      supervisor_state: supervisorState,
-      supervisor_state_changed_at: args.now,
-      last_blocker_class: outcome.kind === 'parked' ? 'stagnation' : null,
       completion_reason: null,
       owner_failure_count: 0,
       owner_step_done_streak: 0,
@@ -521,84 +425,37 @@ function finalizeChecklistEpisode(args: {
   logger.info(
     {
       taskId: args.taskId,
-      checklistStep: outcome.plan.currentIndex + 1,
-      checklistItems: outcome.plan.items.length,
-      supervisorState,
+      checklistStep: nextPlan.currentIndex + 1,
+      checklistItems: nextPlan.items.length,
+      autoContinue: nextPlan.autoContinueOnDone,
     },
     outcome.kind === 'continue'
-      ? 'Advanced Checklist Plan to the next episode'
-      : 'Parked Checklist Plan after reaching its automatic turn limit',
+      ? 'Advanced checklist plan to the next step'
+      : 'Paused checklist plan after reaching its automatic turn limit',
   );
-  return { handled: true, planNotes };
+  return { handled: true, planNotes: serializeChecklistPlan(nextPlan) };
 }
 
 function maybeAutoTriggerReviewerAfterOwnerCompletion(args: {
   task: PairedTask;
   taskId: string;
   now: string;
-  reviewPhase: PairedReviewPhase;
-  enforceProgressLimits?: boolean;
   logMessage: string;
   patch?: {
-    plan_notes?: string | null;
-    owner_failure_count?: number;
     owner_step_done_streak?: number;
     finalize_step_done_count?: number;
     empty_step_done_streak?: number;
-    progress_fingerprint?: string | null;
-    stagnation_count?: number;
-    last_blocker_class?: 'stagnation' | null;
   };
-  summary?: string | null;
 }): void {
   const { task, taskId, now, logMessage } = args;
-  const progressPatch =
-    args.patch?.progress_fingerprint !== undefined
-      ? {}
-      : resolveOwnerProgressPatch({ task, summary: args.summary });
-  const combinedPatch = { ...progressPatch, ...args.patch };
-  const stagnationCount =
-    combinedPatch.stagnation_count ?? task.stagnation_count ?? 0;
-  if (
-    args.enforceProgressLimits !== false &&
-    (stagnationCount >= PAIRED_STAGNATION_THRESHOLD ||
-      task.round_trip_count >= PAIRED_MAX_EPISODE_ROUND_TRIPS)
-  ) {
-    if ((task.arbitration_count ?? 0) < PAIRED_MAX_ARBITRATIONS) {
-      requestArbiterOrEscalate({
-        taskId,
-        currentStatus: task.status,
-        expectedUpdatedAt: task.updated_at,
-        now,
-        arbiterLogMessage:
-          'Owner progress stalled or episode limit reached — requesting arbiter',
-        escalateLogMessage:
-          'Owner progress stalled or episode limit reached — escalating to user',
-        patch: {
-          ...combinedPatch,
-          last_blocker_class: 'stagnation',
-        },
-      });
-      return;
-    }
-    applyPairedTaskPatch({
-      taskId,
-      expectedUpdatedAt: task.updated_at,
-      updatedAt: now,
-      patch: {
-        ...combinedPatch,
-        supervisor_state: 'waiting_user',
-        supervisor_state_changed_at: now,
-        last_blocker_class: 'stagnation',
-      },
-    });
-    logger.warn(
+  if (task.round_trip_count >= PAIRED_MAX_ROUND_TRIPS) {
+    logger.info(
       {
         taskId,
-        arbitrationCount: task.arbitration_count ?? 0,
-        stagnationCount,
+        roundTrips: task.round_trip_count,
+        max: PAIRED_MAX_ROUND_TRIPS,
       },
-      'Paused paired Goal after reaching the automatic arbitration limit',
+      'Round trip limit reached, skipping auto-review',
     );
     return;
   }
@@ -612,10 +469,7 @@ function maybeAutoTriggerReviewerAfterOwnerCompletion(args: {
       nextStatus: 'review_ready',
       expectedUpdatedAt: currentTask.updated_at,
       updatedAt: now,
-      patch: {
-        review_requested_at: now,
-        review_phase: args.reviewPhase,
-      },
+      patch: { review_requested_at: now },
     });
     const reviewReadyTask = getPairedTaskById(taskId);
     if (!reviewReadyTask) {
@@ -627,15 +481,14 @@ function maybeAutoTriggerReviewerAfterOwnerCompletion(args: {
       updatedAt: now,
       patch: {
         round_trip_count: task.round_trip_count + 1,
-        total_round_trip_count:
-          (task.total_round_trip_count ?? task.round_trip_count) + 1,
         owner_failure_count: 0,
         owner_step_done_streak: 0,
         empty_step_done_streak: 0,
-        review_phase: args.reviewPhase,
-        ...combinedPatch,
+        ...args.patch,
       },
     });
+    // Only CI watchers linked to this task (or legacy unlinked watchers in the
+    // room) defer the reviewer.
     if (hasActiveCiWatcherForGoal(task.chat_jid, task.id)) {
       logger.info(
         {
@@ -655,9 +508,6 @@ export function handleOwnerCompletion(args: {
   task: PairedTask;
   taskId: string;
   summary?: string | null;
-  requiredAction?: OwnerRequiredAction;
-  turnSourceRef?: string | null;
-  evidenceRejectionReason?: string | null;
 }): void {
   const { task, taskId, summary } = args;
   const now = new Date().toISOString();
@@ -674,27 +524,18 @@ export function handleOwnerCompletion(args: {
         task,
         taskId,
         now,
-        reviewPhase: 'implementation',
         logMessage:
           'Auto-triggered reviewer after owner finalize required re-review',
-        summary,
       });
     }
     return;
   }
 
   const ownerVerdict = parseVisibleVerdict(summary);
-  const progressPatch = resolveOwnerProgressPatch({ task, summary });
   const hasNewChanges = hasCodeChangesSinceRef(
     resolveDirectWorkDir(task.work_dir),
     task.source_ref,
   );
-  const hasChangesThisTurn = args.turnSourceRef
-    ? hasCodeChangesSinceRef(
-        resolveDirectWorkDir(task.work_dir),
-        args.turnSourceRef,
-      )
-    : null;
   const nextOwnerStepDoneStreak =
     ownerVerdict === 'step_done' ? (task.owner_step_done_streak ?? 0) + 1 : 0;
   const nextEmptyStepDoneStreak =
@@ -704,9 +545,6 @@ export function handleOwnerCompletion(args: {
   const signal = resolveOwnerCompletionSignal({
     phase: 'normal',
     visibleVerdict: ownerVerdict,
-    requiredAction: args.requiredAction,
-    hasChangesThisTurn,
-    evidenceConsistent: !args.evidenceRejectionReason,
   });
 
   if (signal.kind === 'request_arbiter') {
@@ -724,63 +562,10 @@ export function handleOwnerCompletion(args: {
         summary: summary?.slice(0, 100),
       },
       patch: {
-        ...progressPatch,
         owner_failure_count: 0,
         owner_step_done_streak: nextOwnerStepDoneStreak,
       },
     });
-    return;
-  }
-
-  if (signal.kind === 'request_owner_changes') {
-    const nextEvidenceFailureCount = (task.owner_failure_count ?? 0) + 1;
-    const nextEvidenceFailureStreak = (task.empty_step_done_streak ?? 0) + 1;
-    const patch = {
-      ...progressPatch,
-      owner_failure_count: nextEvidenceFailureCount,
-      owner_step_done_streak: nextOwnerStepDoneStreak,
-      empty_step_done_streak: nextEvidenceFailureStreak,
-    };
-    if (nextEvidenceFailureCount >= OWNER_FAILURE_ESCALATION_THRESHOLD) {
-      requestArbiterOrEscalate({
-        taskId,
-        currentStatus: task.status,
-        expectedUpdatedAt: task.updated_at,
-        now,
-        arbiterLogMessage:
-          'Owner repeatedly completed a required action without matching Git evidence — requesting arbiter',
-        escalateLogMessage:
-          'Owner repeatedly completed a required action without matching Git evidence — escalating to user',
-        logContext: {
-          taskId,
-          ownerVerdict,
-          requiredAction: args.requiredAction ?? 'unspecified',
-          hasChangesThisTurn,
-          evidenceRejectionReason: args.evidenceRejectionReason ?? null,
-          ownerFailureCount: nextEvidenceFailureCount,
-        },
-        patch,
-      });
-      return;
-    }
-
-    applyPairedTaskPatch({
-      taskId,
-      expectedUpdatedAt: task.updated_at,
-      updatedAt: now,
-      patch,
-    });
-    logger.warn(
-      {
-        taskId,
-        ownerVerdict,
-        requiredAction: args.requiredAction ?? 'unspecified',
-        hasChangesThisTurn,
-        evidenceRejectionReason: args.evidenceRejectionReason ?? null,
-        ownerFailureCount: nextEvidenceFailureCount,
-      },
-      'Rejected owner completion because required action evidence was missing or contradictory',
-    );
     return;
   }
 
@@ -807,7 +592,6 @@ export function handleOwnerCompletion(args: {
         summary: summary?.slice(0, 100),
       },
       patch: {
-        ...progressPatch,
         owner_failure_count: 0,
         owner_step_done_streak: nextOwnerStepDoneStreak,
         empty_step_done_streak: nextEmptyStepDoneStreak,
@@ -816,15 +600,23 @@ export function handleOwnerCompletion(args: {
     return;
   }
 
+  if (nextOwnerStepDoneStreak !== (task.owner_step_done_streak ?? 0)) {
+    applyPairedTaskPatch({
+      taskId,
+      expectedUpdatedAt: task.updated_at,
+      updatedAt: now,
+      patch: {
+        owner_step_done_streak: nextOwnerStepDoneStreak,
+        empty_step_done_streak: nextEmptyStepDoneStreak,
+      },
+    });
+  }
   maybeAutoTriggerReviewerAfterOwnerCompletion({
     task,
     taskId,
     now,
-    reviewPhase: 'implementation',
     logMessage: 'Auto-triggered reviewer after owner completion',
-    summary,
     patch: {
-      ...progressPatch,
       owner_step_done_streak: nextOwnerStepDoneStreak,
       empty_step_done_streak: nextEmptyStepDoneStreak,
     },

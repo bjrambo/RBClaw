@@ -1,15 +1,10 @@
 import { CronExpressionParser } from 'cron-parser';
 import { normalizeTaskContextMode } from 'rbclaw-runners-shared';
 
-import {
-  createTask,
-  findDuplicateCiWatcher,
-  getPairedTaskById,
-} from '../db.js';
+import { createTask, findDuplicateCiWatcher } from '../db.js';
 import { normalizeStoredAgentType } from '../db/room-registration.js';
 import { TIMEZONE } from '../config.js';
 import { logger } from '../logger.js';
-import { transitionPairedSupervisorState } from '../paired-supervisor-state.js';
 import {
   DEFAULT_WATCH_CI_MAX_DURATION_MS,
   isWatchCiTask,
@@ -85,21 +80,6 @@ export function handleScheduleTask(
     status: 'active',
     created_at: new Date().toISOString(),
   });
-  if (data.paired_task_id && data.external_wait_ref) {
-    const pairedTask = getPairedTaskById(data.paired_task_id);
-    if (pairedTask && pairedTask.status !== 'completed') {
-      transitionPairedSupervisorState({
-        task: pairedTask,
-        nextState: 'waiting_external',
-        reason: 'ci-watcher-created',
-        patch: {
-          last_blocker_class: 'external',
-          external_wait_ref: data.external_wait_ref,
-          resume_at: null,
-        },
-      });
-    }
-  }
   logger.info(
     {
       taskId,

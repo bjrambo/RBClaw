@@ -1,6 +1,11 @@
 import { getPairedTaskById, getPairedTurnOutputs } from './db.js';
+import {
+  buildChecklistContinuationPrompt,
+  parseChecklistCommand,
+  serializeChecklistPlan,
+} from './checklist-continuation.js';
+import { applyPairedTaskPatch } from './paired-task-status.js';
 import { logger } from './logger.js';
-import { hasReviewerLease } from './service-routing.js';
 import {
   buildArbiterPromptForTask,
   buildPairedTurnPrompt,
@@ -18,7 +23,6 @@ import {
 import { resolveStoredVisibleVerdict } from './paired-verdict.js';
 import {
   advanceLastAgentCursor,
-  filterTasklessPairedBotMessages,
   finalizeQueuedRunCursor,
   isExternalHumanMessage,
   resolveActiveRole,
@@ -28,12 +32,6 @@ import {
 } from './message-runtime-rules.js';
 import { getTaskContextMessages } from './message-runtime-task-context.js';
 import { claimPairedTurnExecution } from './paired-follow-up-scheduler.js';
-import { applyPairedTaskPatch } from './paired-task-status.js';
-import {
-  buildChecklistContinuationPrompt,
-  parseChecklistCommand,
-  serializeChecklistPlan,
-} from './checklist-continuation.js';
 import type {
   ExecuteTurnFn,
   RoleToChannelMap,
@@ -323,30 +321,22 @@ function resolveQueuedGroupTurnPlan(args: {
       currentTask &&
       (checklistCommand?.kind === 'start' || checklistCommand?.kind === 'stop')
     ) {
+      // Opt-in checklist plans stay an RBClaw command feature. They only
+      // store plan_notes; the paired status transitions are unchanged.
       const now = new Date().toISOString();
+      const planNotes =
+        checklistCommand.kind === 'start'
+          ? serializeChecklistPlan(checklistCommand.plan)
+          : null;
       applyPairedTaskPatch({
         taskId: currentTask.id,
         expectedUpdatedAt: currentTask.updated_at,
         updatedAt: now,
-        patch: {
-          plan_notes:
-            checklistCommand.kind === 'start'
-              ? serializeChecklistPlan(checklistCommand.plan)
-              : null,
-          supervisor_state: 'runnable',
-          supervisor_state_changed_at: now,
-          last_blocker_class: null,
-        },
+        patch: { plan_notes: planNotes },
       });
       currentTask = getPairedTaskById(currentTask.id) ?? {
         ...currentTask,
-        plan_notes:
-          checklistCommand.kind === 'start'
-            ? serializeChecklistPlan(checklistCommand.plan)
-            : null,
-        supervisor_state: 'runnable',
-        supervisor_state_changed_at: now,
-        last_blocker_class: null,
+        plan_notes: planNotes,
         updated_at: now,
       };
     }
@@ -525,29 +515,8 @@ export async function runQueuedGroupTurn(args: {
   labelPairedSenders: (chatJid: string, messages: NewMessage[]) => NewMessage[];
   formatMessages: (messages: NewMessage[], timezone: string) => string;
 }): Promise<boolean> {
-  const { chatJid, group, runId, log, task, roleToChannel } = args;
-  const missedMessages = filterTasklessPairedBotMessages({
-    pairedRoom: hasReviewerLease(chatJid),
-    task,
-    messages: args.missedMessages,
-    channels: Object.values(roleToChannel),
-  });
-  if (missedMessages.length === 0) {
-    const lastMessage = args.missedMessages.at(-1);
-    if (lastMessage) {
-      advanceLastAgentCursor(
-        args.lastAgentTimestamps,
-        args.saveState,
-        chatJid,
-        lastMessage.seq ?? lastMessage.timestamp,
-      );
-    }
-    log.info(
-      { chatJid, messageCount: args.missedMessages.length },
-      'Consumed taskless paired bot messages without starting an owner turn',
-    );
-    return true;
-  }
+  const { chatJid, group, runId, log, missedMessages, task, roleToChannel } =
+    args;
   const plan = resolveQueuedGroupTurnPlan({
     chatJid,
     group,

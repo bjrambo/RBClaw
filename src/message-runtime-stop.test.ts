@@ -180,10 +180,10 @@ describe('/stop through the message loop, queued command gate and queue cleanup'
     vi.useFakeTimers();
   });
 
-  it('keeps the same paired Goal when /stop and direction B arrive during a running turn', async () => {
+  it('completes the paired task as stopped when /stop and direction B arrive during a running turn', async () => {
     vi.mocked(hasReviewerLease).mockReturnValue(true);
     const original: PairedTask = {
-      id: 'stop-same-goal',
+      id: 'stop-running-task',
       chat_jid: chatJid,
       group_folder: group.folder,
       work_dir: process.cwd(),
@@ -191,14 +191,13 @@ describe('/stop through the message loop, queued command gate and queue cleanup'
       reviewer_service_id: 'claude',
       owner_agent_type: 'codex',
       reviewer_agent_type: 'claude-code',
-      title: 'Keep this goal',
+      title: 'Direction A',
       source_ref: 'HEAD',
-      plan_notes: 'Original goal and constraints',
+      plan_notes: null,
       round_trip_count: 1,
       owner_failure_count: 2,
       review_requested_at: null,
       status: 'active',
-      review_phase: 'implementation',
       arbiter_verdict: null,
       arbiter_requested_at: null,
       completion_reason: null,
@@ -211,15 +210,14 @@ describe('/stop through the message loop, queued command gate and queue cleanup'
     await h.tick();
     await settle();
     const stop = addMessage('stop', '/stop');
-    addMessage('next', 'Keep the same goal, change direction to B');
+    addMessage('next', 'Change direction to B');
     await h.tick();
     expect(h.proc.kill).toHaveBeenCalledOnce();
-    expect(getLatestOpenPairedTaskForChat(chatJid)).toMatchObject({
-      id: original.id,
-      status: 'active',
-      supervisor_state: 'waiting_user',
-      completion_reason: null,
+    expect(getPairedTaskById(original.id)).toMatchObject({
+      status: 'completed',
+      completion_reason: 'stopped',
     });
+    expect(getLatestOpenPairedTaskForChat(chatJid)).toBeUndefined();
     expect(h.lastAgentTimestamps[chatJid]).toBe(String(stop.seq));
     h.finishFirst({
       outputStatus: 'success',
@@ -228,79 +226,56 @@ describe('/stop through the message loop, queued command gate and queue cleanup'
     });
     await settle();
     expect(h.executeTurn).toHaveBeenCalledTimes(2);
-    expect(h.executeTurn.mock.calls[1][0]).toMatchObject({
-      forcedRole: 'owner',
-    });
     expect(h.executeTurn.mock.calls[1][0].prompt).toContain(
-      'change direction to B',
+      'Change direction to B',
     );
+    expect(h.executeTurn.mock.calls[1][0].prompt).not.toContain('/stop');
     expect(getPairedTaskById(original.id)).toMatchObject({
-      id: original.id,
-      status: 'active',
-      supervisor_state: 'runnable',
-      episode_number: 2,
-      title: original.title,
-      plan_notes: original.plan_notes,
-      review_phase: 'implementation',
+      status: 'completed',
+      completion_reason: 'stopped',
     });
     expect(h.clearSession).not.toHaveBeenCalled();
   });
 
-  it.each(['owner', 'reviewer', 'arbiter'] as const)(
-    'handles queued /stop before retrying the old %s output or splitting its merge_ready task',
-    async (deliveryRole) => {
-      vi.mocked(hasReviewerLease).mockReturnValue(true);
-      const original: PairedTask = {
-        id: 'stop-before-retry',
-        chat_jid: chatJid,
-        group_folder: group.folder,
-        work_dir: process.cwd(),
-        owner_service_id: 'codex-main',
-        reviewer_service_id: 'claude',
-        owner_agent_type: 'codex',
-        reviewer_agent_type: 'claude-code',
-        title: null,
-        source_ref: 'HEAD',
-        plan_notes: null,
-        round_trip_count: 1,
-        review_requested_at: null,
-        status: 'merge_ready',
-        arbiter_verdict: null,
-        arbiter_requested_at: null,
-        completion_reason: null,
-        created_at: timestamp,
-        updated_at: timestamp,
-      };
-      createPairedTask(original);
-      const work = createProducedWorkItem({
-        chat_jid: chatJid,
-        group_folder: group.folder,
-        paired_task_id: original.id,
-        delivery_role: deliveryRole,
-        agent_type: 'codex',
-        start_seq: 0,
-        end_seq: 0,
-        result_payload: 'Old approval must not be sent',
-      });
-      const h = harness();
-      addMessage('stop', '/stop');
-      h.queue.enqueueMessageCheck(chatJid);
-      await settle();
-      expect(getLatestOpenPairedTaskForChat(chatJid)?.id).toBe(original.id);
-      expect(getPairedTaskById(original.id)?.supervisor_state).toBe(
-        'waiting_user',
-      );
-      expect(getWorkItemById(work.id)?.last_error).toBe(
-        'interrupted_by_user_stop',
-      );
-      expect(h.channel.sendMessage).toHaveBeenCalledExactlyOnceWith(
-        chatJid,
-        'No agent is currently running in this room.',
-        expect.objectContaining({ deliveryKey: expect.any(String) }),
-      );
-      expect(h.executeTurn).not.toHaveBeenCalled();
-    },
-  );
+  it('completes a merge_ready paired task as stopped through the queued command gate', async () => {
+    vi.mocked(hasReviewerLease).mockReturnValue(true);
+    const original: PairedTask = {
+      id: 'stop-merge-ready',
+      chat_jid: chatJid,
+      group_folder: group.folder,
+      work_dir: process.cwd(),
+      owner_service_id: 'codex-main',
+      reviewer_service_id: 'claude',
+      owner_agent_type: 'codex',
+      reviewer_agent_type: 'claude-code',
+      title: null,
+      source_ref: 'HEAD',
+      plan_notes: null,
+      round_trip_count: 1,
+      review_requested_at: null,
+      status: 'merge_ready',
+      arbiter_verdict: null,
+      arbiter_requested_at: null,
+      completion_reason: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    createPairedTask(original);
+    const h = harness();
+    addMessage('stop', '/stop');
+    h.queue.enqueueMessageCheck(chatJid);
+    await settle();
+    expect(getPairedTaskById(original.id)).toMatchObject({
+      status: 'completed',
+      completion_reason: 'stopped',
+    });
+    expect(h.channel.sendMessage).toHaveBeenCalledWith(
+      chatJid,
+      'No agent is currently running in this room.',
+      expect.anything(),
+    );
+    expect(h.executeTurn).not.toHaveBeenCalled();
+  });
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();

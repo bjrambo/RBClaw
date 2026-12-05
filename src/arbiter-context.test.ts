@@ -23,7 +23,7 @@ describe('Arbiter context prompt', () => {
     ).not.toHaveProperty('arbiterDirective');
   });
 
-  it('provides a canonical structured output example accepted by the runner parser', () => {
+  it('asks for the original EJClaw verdict without the RBClaw directive envelope', () => {
     const prompt = buildArbiterContextPrompt({
       chatJid: 'dc:test-room',
       taskId: 'task-1',
@@ -31,32 +31,13 @@ describe('Arbiter context prompt', () => {
       timezone: 'Asia/Seoul',
       messages: [],
     });
-    const example = prompt.match(
-      /<arbiter-output-example>\n([\s\S]+?)\n<\/arbiter-output-example>/,
-    )?.[1];
 
-    expect(example).toBeDefined();
-    expect(normalizeRbclawStructuredOutput(example ?? '')).toMatchObject({
-      result:
-        'REVISE\nOWNER_ACTION: file-edit\n\nExplain the required correction.',
-      output: {
-        visibility: 'public',
-        text: 'REVISE\nOWNER_ACTION: file-edit\n\nExplain the required correction.',
-        arbiterDirective: {
-          verdict: 'revise',
-          requirements: [
-            {
-              id: 'stable-requirement-id',
-              scope: 'affected-scope',
-              action: 'required-action',
-            },
-          ],
-          blockers: [],
-        },
-      },
-    });
-    expect(prompt).toContain(
-      'Do not write explanatory prose outside the verdict line, optional OWNER_ACTION line, and fenced JSON object.',
+    expect(prompt).toContain('<conversation-history>');
+    expect(prompt.trimEnd()).toMatch(
+      /Review the conversation above and render your verdict\.$/,
     );
+    expect(prompt).not.toContain('OWNER_ACTION');
+    expect(prompt).not.toContain('arbiterDirective');
+    expect(prompt).not.toContain('<arbiter-output-example>');
   });
 });

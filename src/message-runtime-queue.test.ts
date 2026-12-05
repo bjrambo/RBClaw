@@ -20,6 +20,7 @@ import {
   runQueuedGroupTurn,
 } from './message-runtime-queue.js';
 import { buildPairedTurnIdentity } from './paired-turn-identity.js';
+import { parseChecklistPlanNotes } from './checklist-continuation.js';
 import type { Channel, PairedTask, RegisteredGroup } from './types.js';
 
 function makeGroup(): RegisteredGroup {
@@ -431,6 +432,65 @@ describe('message-runtime-queue runQueuedGroupTurn role routing', () => {
         },
       }),
     );
+  });
+
+  it('starts an opt-in checklist plan from a queued human command and prefixes the owner prompt', async () => {
+    const task = makeTask({
+      status: 'active',
+      review_requested_at: null,
+    });
+    createPairedTask(task);
+    const executeTurn = vi.fn(async (_args: { prompt: string }) => ({
+      outputStatus: 'success' as const,
+      deliverySucceeded: true,
+      visiblePhase: 'final',
+    }));
+
+    const outcome = await runQueuedGroupTurn({
+      chatJid: task.chat_jid,
+      group: makeGroup(),
+      runId: 'run-checklist-start',
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any,
+      timezone: 'UTC',
+      missedMessages: [
+        {
+          id: 'human-checklist-1',
+          chat_jid: task.chat_jid,
+          sender: 'user@test',
+          sender_name: 'User',
+          content: '플랜 시작: 1. 첫 단계 2. 둘째 단계',
+          timestamp: '2026-03-30T00:00:03.000Z',
+          seq: 46,
+          is_bot_message: false,
+        },
+      ],
+      task,
+      roleToChannel: {
+        owner: null,
+        reviewer: makeChannel(),
+        arbiter: null,
+      },
+      ownerChannel: makeChannel(),
+      lastAgentTimestamps: {},
+      saveState: vi.fn(),
+      executeTurn,
+      getFixedRoleChannelName: () => 'discord-review',
+      labelPairedSenders: (_chatJid, messages) => messages,
+      formatMessages: () => 'formatted prompt',
+    });
+
+    expect(outcome).toBe(true);
+    const stored = getPairedTaskById(task.id);
+    const plan = parseChecklistPlanNotes(stored?.plan_notes);
+    expect(plan?.items.map((item) => item.title)).toEqual([
+      '첫 단계',
+      '둘째 단계',
+    ]);
+    expect(plan?.currentIndex).toBe(0);
+    expect(stored?.status).toBe('active');
+    const prompt = executeTurn.mock.calls[0]?.[0].prompt ?? '';
+    expect(prompt).toContain('[Checklist Continuation]');
+    expect(prompt).toContain('현재 단계: 첫 단계');
   });
 
   it('splits merge_ready owner turns into a fresh task and cancels the stale finalize turn', async () => {

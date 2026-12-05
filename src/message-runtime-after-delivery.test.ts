@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./db.js', () => ({
   getLatestOpenPairedTaskForChat: vi.fn(),
-  hasActiveCiWatcherForChat: vi.fn(() => false),
+  hasActiveCiWatcherForGoal: vi.fn(() => false),
 }));
 
 vi.mock('./logger.js', () => ({
@@ -17,7 +17,7 @@ vi.mock('./message-runtime-follow-up.js', () => ({
 
 import {
   getLatestOpenPairedTaskForChat,
-  hasActiveCiWatcherForChat,
+  hasActiveCiWatcherForGoal,
 } from './db.js';
 import { logger } from './logger.js';
 import { handleMessageRuntimeAfterDeliverySuccess } from './message-runtime-after-delivery.js';
@@ -50,7 +50,7 @@ function makeTask(overrides: Partial<PairedTask> = {}): PairedTask {
 describe('message-runtime-after-delivery', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(hasActiveCiWatcherForChat).mockReturnValue(false);
+    vi.mocked(hasActiveCiWatcherForGoal).mockReturnValue(false);
   });
 
   it('skips non-paired and role-less deliveries without side effects', async () => {
@@ -82,7 +82,7 @@ describe('message-runtime-after-delivery', () => {
       status: 'review_ready',
     });
     vi.mocked(getLatestOpenPairedTaskForChat).mockReturnValue(task);
-    vi.mocked(hasActiveCiWatcherForChat).mockReturnValue(true);
+    vi.mocked(hasActiveCiWatcherForGoal).mockReturnValue(true);
     const enqueueMessageCheck = vi.fn();
 
     await handleMessageRuntimeAfterDeliverySuccess({
@@ -93,7 +93,10 @@ describe('message-runtime-after-delivery', () => {
       enqueueMessageCheck,
     });
 
-    expect(hasActiveCiWatcherForChat).toHaveBeenCalledWith('chat-1');
+    expect(hasActiveCiWatcherForGoal).toHaveBeenCalledWith(
+      'chat-1',
+      'task-review-ready',
+    );
     expect(enqueuePairedFollowUpAfterEvent).not.toHaveBeenCalled();
     expect(enqueueMessageCheck).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledWith(

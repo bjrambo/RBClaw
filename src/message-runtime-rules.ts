@@ -22,35 +22,11 @@ import {
   type Channel,
   type NewMessage,
   type PairedRoomRole,
-  type PairedTask,
   type PairedTaskStatus,
   type RegisteredGroup,
 } from './types.js';
 
 const BOT_COLLABORATION_WINDOW_MS = 12 * 60 * 60 * 1000;
-
-/** A published peer result is not a new request once its task has closed. */
-export function filterTasklessPairedBotMessages(args: {
-  pairedRoom: boolean;
-  task: PairedTask | null | undefined;
-  messages: NewMessage[];
-  channels: ReadonlyArray<Channel | null>;
-}): NewMessage[] {
-  if (args.task || !args.pairedRoom) return args.messages;
-  return args.messages.filter(
-    (message) =>
-      message.message_source_kind === 'trusted_external_bot' ||
-      !message.is_bot_message ||
-      !args.channels.some(
-        (channel) =>
-          channel &&
-          ['discord', 'discord-review', 'discord-arbiter'].includes(
-            channel.name,
-          ) &&
-          channel.isOwnMessage?.(message),
-      ),
-  );
-}
 
 export type MessageOriginFlags = Pick<
   NewMessage,
@@ -228,8 +204,7 @@ export function resolveNextTurnAction(args: {
         : { kind: 'reviewer-turn' };
     case 'arbiter_requested':
     case 'in_arbitration':
-      return args.lastTurnOutputRole === 'arbiter' &&
-        (args.ownerFailureCount ?? 0) <= 0
+      return args.lastTurnOutputRole === 'arbiter'
         ? { kind: 'none' }
         : { kind: 'arbiter-turn' };
     case 'merge_ready':

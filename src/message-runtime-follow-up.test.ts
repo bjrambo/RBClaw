@@ -261,6 +261,68 @@ describe('message-runtime-follow-up', () => {
   });
 });
 
+describe('message-runtime-follow-up checklist continuation', () => {
+  beforeEach(resetFollowUpTestState);
+
+  const ownerFinalTurn = [
+    {
+      id: 1,
+      task_id: 'task-checklist',
+      turn_number: 3,
+      role: 'owner',
+      output_text: 'TASK_DONE\nfirst step complete',
+      created_at: '2026-03-30T00:00:03.000Z',
+    },
+  ] as any;
+  const activeTask = {
+    id: 'task-checklist',
+    status: 'active',
+    round_trip_count: 0,
+    updated_at: '2026-03-30T00:00:04.000Z',
+  } as const;
+
+  it('schedules the next owner step only for an opt-in checklist continuation', () => {
+    vi.mocked(getPairedTurnOutputs).mockReturnValue(ownerFinalTurn);
+    const enqueue = vi.fn();
+
+    const result = enqueuePairedFollowUpAfterEvent({
+      chatJid: 'group@test',
+      runId: 'run-checklist-next-step',
+      task: activeTask,
+      source: 'delivery-success',
+      completedRole: 'owner',
+      fallbackLastTurnOutputRole: 'owner',
+      checklistContinuation: true,
+      enqueueMessageCheck: enqueue,
+    });
+
+    expect(result).toMatchObject({
+      kind: 'paired-follow-up',
+      intentKind: 'owner-follow-up',
+      scheduled: true,
+    });
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the default flow idle after an owner final without a checklist plan', () => {
+    vi.mocked(getPairedTurnOutputs).mockReturnValue(ownerFinalTurn);
+    const enqueue = vi.fn();
+
+    const result = enqueuePairedFollowUpAfterEvent({
+      chatJid: 'group@test',
+      runId: 'run-no-checklist',
+      task: activeTask,
+      source: 'delivery-success',
+      completedRole: 'owner',
+      fallbackLastTurnOutputRole: 'owner',
+      enqueueMessageCheck: enqueue,
+    });
+
+    expect(result.nextTurnAction).toEqual({ kind: 'none' });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
 describe('message-runtime-follow-up message-check scheduling', () => {
   beforeEach(resetFollowUpTestState);
 

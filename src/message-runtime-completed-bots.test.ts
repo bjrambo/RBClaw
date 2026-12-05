@@ -162,44 +162,6 @@ beforeEach(() => {
 });
 
 describe('completed-task paired bot messages', () => {
-  it.each(['reviewer-bot', 'arbiter-bot'])(
-    'does not run an owner or send another message for a late %s message',
-    async (sender) => {
-      const test = harness([peerMessage({ sender })]);
-      await expect(test.runQueue()).resolves.toBe(true);
-      await expect(test.runQueue()).resolves.toBe(true);
-      expect(agentRunner.runAgentProcess).not.toHaveBeenCalled();
-      expect(test.channels[0].sendMessage).not.toHaveBeenCalled();
-      expect(test.cursors[chatJid]).toBe('51');
-      expect(test.saveState).toHaveBeenCalled();
-    },
-  );
-
-  it('does not pipe a late final report into a running agent or enqueue another run', async () => {
-    const test = harness([peerMessage()]);
-    await test.runPoller();
-    expect(test.sendQueuedMessage).not.toHaveBeenCalled();
-    expect(test.enqueueMessageCheck).not.toHaveBeenCalled();
-    expect(test.cursors[chatJid]).toBe('51');
-  });
-
-  it('consumes report continuation chunks without requiring a completion status line', async () => {
-    const test = harness([
-      peerMessage(),
-      peerMessage({
-        id: 'last-chunk',
-        seq: 52,
-        content: '남은 검증 항목과 주의사항입니다.',
-      }),
-    ]);
-    await test.runPoller();
-    await test.runQueue();
-    expect(test.sendQueuedMessage).not.toHaveBeenCalled();
-    expect(test.enqueueMessageCheck).not.toHaveBeenCalled();
-    expect(agentRunner.runAgentProcess).not.toHaveBeenCalled();
-    expect(test.cursors[chatJid]).toBe('52');
-  });
-
   it('does not suppress an unrelated bot based on its display name or verdict', async () => {
     const test = harness([
       peerMessage({ sender: 'external-bot', sender_name: 'reviewer' }),

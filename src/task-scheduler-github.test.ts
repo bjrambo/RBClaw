@@ -35,7 +35,6 @@ import {
   _initTestDatabase,
   createPairedTask,
   createTask,
-  getPairedTaskById,
   getRecentChatMessages,
   getTaskById,
 } from './db.js';
@@ -139,6 +138,32 @@ Managed by host-driven watcher.
     created_at: overrides.now,
   });
   return getTaskById(taskId)!;
+}
+
+function createSharedRoomPairedTask(args: {
+  id: string;
+  status: 'active' | 'completed';
+  createdAt: string;
+}): void {
+  createPairedTask({
+    id: args.id,
+    chat_jid: 'shared@g.us',
+    group_folder: 'shared-group',
+    work_dir: '/tmp/rbclaw-test-work',
+    owner_service_id: 'codex-main',
+    reviewer_service_id: 'claude-review',
+    title: null,
+    source_ref: null,
+    plan_notes: null,
+    review_requested_at: null,
+    round_trip_count: 1,
+    status: args.status,
+    arbiter_verdict: null,
+    arbiter_requested_at: null,
+    completion_reason: args.status === 'completed' ? 'done' : null,
+    created_at: args.createdAt,
+    updated_at: args.createdAt,
+  });
 }
 
 describe('GitHub CI watcher scheduler', () => {
@@ -279,64 +304,61 @@ describe('GitHub CI watcher scheduler', () => {
     expect(getTaskById(task.id)).toBeUndefined();
   });
 
-  it('wakes only the Goal linked to a terminal watcher in a shared chat', async () => {
+  it("does not start the current request when a closed task's CI watcher finishes", async () => {
     checkGitHubActionsRunMock.mockResolvedValueOnce({
       terminal: true,
       resultSummary: 'success',
       completionMessage: 'CI complete',
     });
-    const now = '2026-02-22T00:00:00.000Z';
-    for (const id of ['goal-a', 'goal-b']) {
-      createPairedTask({
-        id,
-        chat_jid: 'shared@g.us',
-        group_folder: 'shared-group',
-        work_dir: '/tmp/rbclaw-test-work',
-        owner_service_id: 'codex-main',
-        reviewer_service_id: 'claude-review',
-        title: null,
-        source_ref: null,
-        plan_notes: null,
-        review_requested_at: null,
-        round_trip_count: 1,
-        owner_failure_count: 0,
-        owner_step_done_streak: 0,
-        finalize_step_done_count: 0,
-        task_done_then_user_reopen_count: 0,
-        empty_step_done_streak: 0,
-        status: 'active',
-        arbiter_verdict: null,
-        arbiter_requested_at: null,
-        completion_reason: null,
-        supervisor_state: 'waiting_external',
-        external_wait_ref: `github:${id}`,
-        created_at: now,
-        updated_at: now,
-      });
-    }
+    createSharedRoomPairedTask({
+      id: 'old-task',
+      status: 'completed',
+      createdAt: '2026-02-21T00:00:00.000Z',
+    });
+    createSharedRoomPairedTask({
+      id: 'current-task',
+      status: 'active',
+      createdAt: '2026-02-22T00:00:00.000Z',
+    });
     const watcher = createGithubWatcherTask({
-      now,
+      now: '2026-02-22T00:00:00.000Z',
       roomRole: 'owner',
-      pairedTaskId: 'goal-a',
-      externalWaitRef: 'github:goal-a',
+      pairedTaskId: 'old-task',
+      externalWaitRef: 'github:old-task',
     });
     const enqueueMessageCheck = vi.fn();
 
     await runGithubCiTask(watcher, buildSchedulerDeps({ enqueueMessageCheck }));
 
-    expect(getPairedTaskById('goal-a')).toMatchObject({
-      supervisor_state: 'runnable',
-      external_wait_ref: null,
-    });
-    expect(getPairedTaskById('goal-b')).toMatchObject({
-      supervisor_state: 'waiting_external',
-      external_wait_ref: 'github:goal-b',
-    });
-    expect(enqueueMessageCheck).toHaveBeenCalledTimes(1);
+    expect(enqueueMessageCheck).not.toHaveBeenCalled();
     expect(getTaskById(watcher.id)).toMatchObject({
       status: 'completed',
       terminal_event_applied_at: expect.any(String),
     });
+  });
+
+  it('wakes the owner when the linked task is still the current request', async () => {
+    checkGitHubActionsRunMock.mockResolvedValueOnce({
+      terminal: true,
+      resultSummary: 'success',
+      completionMessage: 'CI complete',
+    });
+    createSharedRoomPairedTask({
+      id: 'current-task',
+      status: 'active',
+      createdAt: '2026-02-22T00:00:00.000Z',
+    });
+    const watcher = createGithubWatcherTask({
+      now: '2026-02-22T00:00:00.000Z',
+      roomRole: 'owner',
+      pairedTaskId: 'current-task',
+      externalWaitRef: 'github:current-task',
+    });
+    const enqueueMessageCheck = vi.fn();
+
+    await runGithubCiTask(watcher, buildSchedulerDeps({ enqueueMessageCheck }));
+
+    expect(enqueueMessageCheck).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply a linked watcher terminal event twice', async () => {
@@ -345,35 +367,13 @@ describe('GitHub CI watcher scheduler', () => {
       resultSummary: 'success',
       completionMessage: 'CI complete',
     });
-    const now = '2026-02-22T00:00:00.000Z';
-    createPairedTask({
+    createSharedRoomPairedTask({
       id: 'goal-once',
-      chat_jid: 'shared@g.us',
-      group_folder: 'shared-group',
-      work_dir: '/tmp/rbclaw-test-work',
-      owner_service_id: 'codex-main',
-      reviewer_service_id: 'claude-review',
-      title: null,
-      source_ref: null,
-      plan_notes: null,
-      review_requested_at: null,
-      round_trip_count: 0,
-      owner_failure_count: 0,
-      owner_step_done_streak: 0,
-      finalize_step_done_count: 0,
-      task_done_then_user_reopen_count: 0,
-      empty_step_done_streak: 0,
       status: 'active',
-      arbiter_verdict: null,
-      arbiter_requested_at: null,
-      completion_reason: null,
-      supervisor_state: 'waiting_external',
-      external_wait_ref: 'github:once',
-      created_at: now,
-      updated_at: now,
+      createdAt: '2026-02-22T00:00:00.000Z',
     });
     const watcher = createGithubWatcherTask({
-      now,
+      now: '2026-02-22T00:00:00.000Z',
       roomRole: 'owner',
       pairedTaskId: 'goal-once',
       externalWaitRef: 'github:once',

@@ -137,9 +137,11 @@ describe('persisted delivery idempotency', () => {
       getOpenWorkItemForChat('dc:uncertain', item.service_id),
     ).toBeUndefined();
     expect(getWorkItemById(item.id)).toMatchObject({ delivery_uncertain: 1 });
+    // The EJClaw-compatible paired flow does not park the task on an
+    // uncertain delivery; only the work item is withheld from auto-retry.
     expect(getPairedTaskById('goal-uncertain')).toMatchObject({
-      supervisor_state: 'waiting_user',
-      last_blocker_class: 'external',
+      status: 'active',
+      supervisor_state: 'runnable',
     });
   });
 

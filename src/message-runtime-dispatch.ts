@@ -1,10 +1,6 @@
 import { logger } from './logger.js';
 import { normalizeStoredSeqCursor } from './message-cursor.js';
-import {
-  getLatestOpenPairedTaskForChat,
-  getMessagesSinceSeq,
-  pausePairedTaskForChat,
-} from './db.js';
+import { getLatestOpenPairedTaskForChat, getMessagesSinceSeq } from './db.js';
 import {
   buildQueuedTurnDispatch,
   executeBotOnlyPairedFollowUpAction,
@@ -12,7 +8,6 @@ import {
 import { HUMAN_MESSAGE_DETECTED_CLOSE_REASON } from './message-close-reasons.js';
 import {
   advanceLastAgentCursor,
-  filterTasklessPairedBotMessages,
   filterLoopingPairedBotMessages,
   getProcessableMessages,
   isExternalHumanMessage,
@@ -26,6 +21,7 @@ import {
 } from './session-commands.js';
 import { isSessionCommandSenderAllowed } from './config.js';
 import { hasReviewerLease } from './service-routing.js';
+import { transitionPairedTaskStatus } from './paired-task-status.js';
 import type { ExecuteTurnFn } from './message-runtime-types.js';
 import type { ScheduledPairedFollowUpIntentKind } from './paired-follow-up-scheduler.js';
 import type {
@@ -129,7 +125,6 @@ export async function processQueuedGroupDispatch(args: {
   group: RegisteredGroup;
   channel: Channel;
   processableGroupMessages: NewMessage[];
-  pairedChannels: Channel[];
   assistantName: string;
   failureFinalText: string;
   timezone: string;
@@ -163,30 +158,8 @@ export async function processQueuedGroupDispatch(args: {
     getProcessableMessages(chatJid, rawPendingMessages, channel),
     args.failureFinalText,
   );
-  const messagesToSend = filterTasklessPairedBotMessages({
-    pairedRoom: hasReviewerLease(chatJid),
-    task: loopPendingTask,
-    messages:
-      pendingMessages.length > 0 ? pendingMessages : processableGroupMessages,
-    channels: args.pairedChannels,
-  });
-  if (messagesToSend.length === 0) {
-    const lastMessage =
-      rawPendingMessages.at(-1) ?? processableGroupMessages.at(-1);
-    if (lastMessage) {
-      advanceLastAgentCursor(
-        args.lastAgentTimestamps,
-        args.saveState,
-        chatJid,
-        lastMessage.seq ?? lastMessage.timestamp,
-      );
-    }
-    logger.info(
-      { chatJid, messageCount: pendingMessages.length },
-      'Consumed taskless paired bot messages without piping or enqueueing an owner turn',
-    );
-    return;
-  }
+  const messagesToSend =
+    pendingMessages.length > 0 ? pendingMessages : processableGroupMessages;
   const labeledMessagesToSend = args.labelPairedSenders(
     chatJid,
     messagesToSend,
@@ -286,12 +259,29 @@ function advancePastSessionCommand(args: {
   );
 }
 
+function completePairedTaskAsStopped(chatJid: string): void {
+  if (!hasReviewerLease(chatJid)) return;
+  const task = getLatestOpenPairedTaskForChat(chatJid);
+  if (!task) return;
+
+  const now = new Date().toISOString();
+  transitionPairedTaskStatus({
+    taskId: task.id,
+    currentStatus: task.status,
+    nextStatus: 'completed',
+    expectedUpdatedAt: task.updated_at,
+    updatedAt: now,
+    patch: {
+      completion_reason: 'stopped',
+    },
+  });
+}
+
 export async function processLoopGroupMessages(args: {
   chatJid: string;
   group: RegisteredGroup;
   groupMessages: NewMessage[];
   channel: Channel;
-  pairedChannels: Channel[];
   assistantName: string;
   failureFinalText: string;
   triggerPattern: RegExp;
@@ -382,12 +372,8 @@ export async function processLoopGroupMessages(args: {
       isSessionCommandSenderAllowed(loopCmdMsg.sender),
     );
     if (loopCommand === '/stop' && isAllowedSessionCommand) {
-      let killed = false;
-      try {
-        if (hasReviewerLease(chatJid)) pausePairedTaskForChat(chatJid);
-      } finally {
-        killed = args.killProcess();
-      }
+      const killed = args.killProcess();
+      completePairedTaskAsStopped(chatJid);
       advancePastSessionCommand({
         chatJid,
         commandMessage: loopCmdMsg,
@@ -463,33 +449,11 @@ export async function processLoopGroupMessages(args: {
     return;
   }
 
-  const task = hasReviewerLease(chatJid)
-    ? getLatestOpenPairedTaskForChat(chatJid)
-    : null;
-  if (
-    task?.supervisor_state === 'waiting_user' &&
-    task.last_blocker_class === 'user_input'
-  ) {
-    // Only a new human instruction may resume a user-stopped Goal. In
-    // particular, don't re-read old role cursors and pipe stale human context.
-    const lastMessage = processableGroupMessages.at(-1);
-    if (lastMessage) {
-      advanceLastAgentCursor(
-        args.lastAgentTimestamps,
-        args.saveState,
-        chatJid,
-        lastMessage.seq ?? lastMessage.timestamp,
-      );
-    }
-    return;
-  }
-
   await processQueuedGroupDispatch({
     chatJid,
     group,
     channel,
     processableGroupMessages,
-    pairedChannels: args.pairedChannels,
     assistantName: args.assistantName,
     failureFinalText: args.failureFinalText,
     timezone: args.timezone,

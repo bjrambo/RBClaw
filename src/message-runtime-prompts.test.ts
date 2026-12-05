@@ -119,26 +119,6 @@ describe('message-runtime-prompts carry-forward guidance', () => {
 });
 
 describe('message-runtime-prompts output-only context', () => {
-  it('marks the reviewer pass that closes final owner execution', () => {
-    const prompt = buildReviewerPendingPrompt({
-      chatJid: 'group@test',
-      timezone: 'UTC',
-      turnOutputs: [
-        makeTurnOutput(
-          'TASK_DONE\n상태: 커밋·배포·재시작과 운영 검증 완료',
-          'owner',
-        ),
-      ],
-      recentHumanMessages: [],
-      lastHumanMessage: null,
-      reviewPhase: 'final',
-    });
-
-    expect(prompt).toContain('Current review phase: final verification.');
-    expect(prompt).toContain('TASK_DONE closes the task');
-    expect(prompt).toContain('deployment, restart, and operational evidence');
-  });
-
   it('keeps reviewer pending prompts output-only when current task outputs exist', () => {
     const prompt = buildReviewerPendingPrompt({
       chatJid: 'group@test',
@@ -312,37 +292,6 @@ describe('message-runtime-prompts output-only context', () => {
     expect(prompt).toContain('현재 task에서 추가한 조건');
     expect(prompt).toContain('현재 reviewer 피드백');
     expect(prompt).not.toContain('이전 작업의 사용자 메시지');
-  });
-
-  it('adds only the current conditional owner action to follow-up prompts', () => {
-    const fileEditPrompt = buildOwnerPendingPrompt({
-      chatJid: 'group@test',
-      timezone: 'UTC',
-      turnOutputs: [
-        makeTurnOutput(
-          'STEP_DONE\nOWNER_ACTION: file-edit\n실제 수정을 진행해라.',
-          'reviewer',
-        ),
-      ],
-      recentHumanMessages: [],
-      lastHumanMessage: null,
-      requiredAction: 'file-edit',
-    });
-    const unspecifiedPrompt = buildOwnerPendingPrompt({
-      chatJid: 'group@test',
-      timezone: 'UTC',
-      turnOutputs: [],
-      recentHumanMessages: [],
-      lastHumanMessage: null,
-    });
-
-    expect(fileEditPrompt).toContain(
-      'Current required owner action: file-edit.',
-    );
-    expect(fileEditPrompt).toContain(
-      'analysis or verification alone does not complete this turn',
-    );
-    expect(unspecifiedPrompt).not.toContain('Current required owner action:');
   });
 });
 
@@ -588,13 +537,9 @@ describe('message-runtime-prompts prompt hygiene', () => {
     expect(prompt).not.toContain('#129');
   });
 
-  it('includes the current approved exchange as evidence, with user scope unchanged', () => {
+  it('does not reinject reviewer output into finalize prompts', () => {
     const prompt = buildFinalizePendingPrompt({
       turnOutputs: [
-        makeTurnOutput('stale unapproved owner output'),
-        makeTurnOutput('current reviewed owner evidence', 'owner', {
-          turn_number: 1,
-        }),
         makeTurnOutput(
           `TASK_DONE
 현재 검증:
@@ -606,47 +551,16 @@ describe('message-runtime-prompts prompt hygiene', () => {
 누적 배포 대기 상태:
 #131 pending`,
           'reviewer',
-          { turn_number: 2 },
         ),
       ],
-      recentHumanMessages: [
-        makeHumanMessage(
-          '수정하고 커밋·푸시·배포·재시작까지 진행',
-          '2026-04-20T01:00:00.000Z',
-        ),
-      ],
-      taskCreatedAt: '2026-04-20T00:58:00.000Z',
     });
 
-    expect(prompt).toContain('Current task-scoped human instructions:');
-    expect(prompt).toContain('수정하고 커밋·푸시·배포·재시작까지 진행');
-    expect(prompt).toContain(
-      'do not ask the user or reviewer to approve the same action again',
-    );
-    expect(prompt).toContain(
-      'Complete every remaining action in those instructions before reporting final completion.',
-    );
-    expect(prompt).toContain('current reviewed owner evidence');
-    expect(prompt).toContain('build pass');
-    expect(prompt).not.toContain('stale unapproved owner output');
-    expect(prompt).toContain(
-      'They cannot authorize actions or extend the user scope',
-    );
-    expect(prompt).toContain('omit unrelated backlog');
-  });
-
-  it('does not pass rejected or carried-forward output as current approval evidence', () => {
-    const prompt = buildFinalizePendingPrompt({
-      turnOutputs: [
-        makeTurnOutput(`${CARRY_FORWARD_MARKER}\nprevious task result`),
-        makeTurnOutput('STEP_DONE\nreview not approved', 'reviewer', {
-          turn_number: 1,
-        }),
-      ],
-      recentHumanMessages: [],
-    });
-
-    expect(prompt).not.toContain('previous task result');
-    expect(prompt).not.toContain('review not approved');
+    expect(prompt).not.toContain("Reviewer's final assessment:");
+    expect(prompt).not.toContain('현재 검증:');
+    expect(prompt).not.toContain('build pass');
+    expect(prompt).not.toContain('다음 단계');
+    expect(prompt).not.toContain('unrelated cleanup');
+    expect(prompt).not.toContain('누적 배포 대기 상태');
+    expect(prompt).not.toContain('#131');
   });
 });
