@@ -53,15 +53,36 @@ describe('settings-options effort', () => {
 
 describe('settings-options models', () => {
   it('offers Claude Opus 5.5 and 4.8 presets', () => {
-    expect(PRESET_MODELS.claude).toEqual([
-      'claude-opus-5-5',
-      'claude-opus-4-8',
-    ]);
+    expect(PRESET_MODELS.claude).toEqual(
+      expect.arrayContaining([
+        'claude-opus-5-5',
+        'claude-opus-4-8',
+        'opus[1m]',
+        'claude-fable-5-2[1m]',
+        'sonnet',
+        'haiku',
+      ]),
+    );
     expect(buildModelOptions('')).toContain('claude-opus-5-5');
     expect(buildModelOptions('')).toContain('claude-opus-4-8');
     expect(isPresetModel('claude-opus-5-5')).toBe(true);
     expect(isPresetModel('claude-opus-4-8')).toBe(true);
     expect(isPresetModel('claude-opus-4-7')).toBe(false);
     expect(isPresetModel('claude-opus-4-6')).toBe(false);
+  });
+
+  it('offers the current Codex app-server model catalog', () => {
+    expect(PRESET_MODELS.codex).toEqual(
+      expect.arrayContaining([
+        'gpt-6.2-sol',
+        'gpt-6.2-astra',
+        'gpt-6.1-terra',
+        'gpt-6.1-sol',
+        'gpt-6-astra',
+        'gpt-6-sol',
+        'gpt-6-luna',
+        'gpt-5.6-luna',
+      ]),
+    );
   });
 });

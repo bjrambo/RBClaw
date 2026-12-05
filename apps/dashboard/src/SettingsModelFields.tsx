@@ -46,6 +46,9 @@ function modelGroupLabel(model: string, t: Messages): string {
   if ((PRESET_MODELS.claude as readonly string[]).includes(model)) {
     return t.settings.models.groupClaude;
   }
+  if ((PRESET_MODELS.glm as readonly string[]).includes(model)) {
+    return 'GLM';
+  }
   return t.settings.models.groupCustom;
 }
 
@@ -132,6 +135,13 @@ export function ModelRoleFields({
                   </optgroup>
                   <optgroup label={t.settings.models.groupClaude}>
                     {PRESET_MODELS.claude.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="GLM">
+                    {PRESET_MODELS.glm.map((model) => (
                       <option key={model} value={model}>
                         {model}
                       </option>
