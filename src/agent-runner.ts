@@ -77,10 +77,14 @@ function readRoomSkillOverridesForRunner(
   }
 }
 
+const releasedCodexAuthSessions = new WeakSet<PreparedCodexSessionAuth>();
+
 function releaseCodexAuthSession(
   auth: PreparedCodexSessionAuth | null | undefined,
 ): void {
-  auth?.lease?.release();
+  if (!auth || releasedCodexAuthSessions.has(auth)) return;
+  releasedCodexAuthSessions.add(auth);
+  auth.lease?.release();
 }
 
 function finalizeCodexAuthSession(
@@ -103,7 +107,7 @@ function finalizeCodexAuthSession(
       'Failed to sync Codex session auth back to canonical slot',
     );
   } finally {
-    auth.lease?.release();
+    releaseCodexAuthSession(auth);
   }
 }
 
@@ -156,12 +160,20 @@ function prepareRuntimeEnvironment(args: {
     return args.codexSessionAuth;
   }
 
+  const agentType = group.agentType || 'claude-code';
+  if (agentType === 'codex') {
+    // The read-only session claims its own Codex lease below. Release the
+    // group-level lease first so a single-account pool is not blocked by
+    // this same run.
+    releaseCodexAuthSession(args.codexSessionAuth);
+  }
+
   const readonlySession = prepareReadonlySessionEnvironment({
     sessionDir: envOverrides.CLAUDE_CONFIG_DIR,
     chatJid: input.chatJid,
     isMain: input.isMain,
     groupFolder: group.folder,
-    agentType: group.agentType || 'claude-code',
+    agentType,
     memoryBriefing: input.memoryBriefing,
     role,
     ipcDir: env[RBCLAW_ENV.ipcDir],
@@ -171,11 +183,10 @@ function prepareRuntimeEnvironment(args: {
   });
   env.HOME = readonlySession.homeDir ?? envOverrides.CLAUDE_CONFIG_DIR;
   if (input.runId) env[RBCLAW_ENV.runId] = input.runId;
-  if ((group.agentType || 'claude-code') !== 'codex') {
+  if (agentType !== 'codex') {
     return args.codexSessionAuth;
   }
 
-  releaseCodexAuthSession(args.codexSessionAuth);
   env.CODEX_HOME =
     readonlySession.codexHomeDir ??
     path.join(envOverrides.CLAUDE_CONFIG_DIR, '.codex');

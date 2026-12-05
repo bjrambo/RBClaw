@@ -582,6 +582,63 @@ describe('agent-runner environment wiring', () => {
       prepareGroupEnvironmentSpy.mockRestore();
     }
   });
+
+  it('releases the initial Codex auth lease before the read-only session claims its own lease', async () => {
+    vi.useRealTimers();
+    fakeProc = createFakeProcess();
+
+    const releaseLease = vi.fn();
+    const prepareGroupEnvironmentSpy = mockCodexLeaseEnvironment(releaseLease);
+    let releaseCallsAtReadonlyPrepare: number | undefined;
+    const prepareReadonlySessionEnvironmentSpy = vi
+      .spyOn(agentRunnerEnvironment, 'prepareReadonlySessionEnvironment')
+      .mockImplementationOnce(() => {
+        releaseCallsAtReadonlyPrepare = releaseLease.mock.calls.length;
+        return {
+          codexHomeDir: '/tmp/host-reviewer-session/.codex',
+          homeDir: '/tmp/host-reviewer-session/home',
+          codexSessionAuth: null,
+        };
+      });
+    const codexGroup: RegisteredGroup = {
+      ...testGroup,
+      agentType: 'codex',
+    };
+
+    try {
+      const resultPromise = runAgentProcess(
+        codexGroup,
+        {
+          ...testInput,
+          roomRoleContext: {
+            serviceId: 'codex-review',
+            role: 'reviewer',
+            ownerServiceId: 'codex-main',
+            reviewerServiceId: 'codex-review',
+            failoverOwner: false,
+          },
+        },
+        () => {},
+        async () => {},
+        {
+          RBCLAW_UNSAFE_HOST_PAIRED_MODE: '1',
+          CLAUDE_CONFIG_DIR: '/tmp/host-reviewer-session',
+          RBCLAW_WORK_DIR: '/tmp/paired/task-1/reviewer',
+        },
+      );
+
+      fakeProc.emit('close', 0);
+      const result = await resultPromise;
+      expect(result.status).toBe('success');
+
+      expect(prepareReadonlySessionEnvironmentSpy).toHaveBeenCalledTimes(1);
+      expect(releaseCallsAtReadonlyPrepare).toBe(1);
+      expect(releaseLease).toHaveBeenCalledTimes(1);
+    } finally {
+      prepareReadonlySessionEnvironmentSpy.mockRestore();
+      prepareGroupEnvironmentSpy.mockRestore();
+    }
+  });
 });
 
 describe('agent-runner task and config environment wiring', () => {
